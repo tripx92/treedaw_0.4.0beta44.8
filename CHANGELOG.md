@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.4.0-beta44.9 (Sidechain & Dynamic EQ, 16-Step Arp/Mod Matrix, Full Session/Bundle Persistence, LUFS Stems Export & 32+ Track Optimization)
+
+### Русский
+- **Внешний Sidechain и Dynamic EQ (`Effects.h`, `MultiFx.h`, `ProEq.h`, `Engine.h`, `Engine.cpp`, `EngineAudio.cpp`, `DeviceRack.kt`, `EqProPanel.kt`)**:
+  - Единый роутинг внешнего Sidechain (`fxSidechainSrc`) с топологической сортировкой порядка дорожек без задержки на буфер и поддержкой рэк-цепочек (`rackChains`).
+  - Внешний Sidechain (источник `Audio From`, `Pre/Post`, фильтр `SC Off/LP/BP/HP`, `SC Freq`, `SC Q`, прослушивание `Listen 🎧`) добавлен в **Compressor** (тип 1), **Gate** (тип 11) и **Multi-FX** (тип 18).
+  - **Studio EQ (Pro EQ, тип 27)**: глобальный внешний Sidechain (`ext 3..5`), выбор детектора на каждую из 16 полос (`Internal / Ext SC`) и раздельная настройка времени атаки и восстановления (`Dyn Atk` / `Dyn Rel`) для каждой полосы.
+- **Расширенный Arpeggiator & 16-шаговый Step Modulator (`Harmony.h`, `Engine.h`, `Engine.cpp`, `EngineAudio.cpp`, `native-lib.cpp`, `Native.kt`, `HarmonyEngineUi.kt`, `DeviceRack.kt`)**:
+  - **Arpeggiator (`HarmonyFx`)**: 16-шаговая визуальная матрица `Gate` (`Rest / Staccato / Normal / Tie`), `Velocity` и `Pitch Offset` (`-24..+24` ст.), длина петли `4/8/12/16`, живая подсветка текущего шага и 6 встроенных пресетов (`Flat`, `Bounce`, `Euclid 5/16`, `Acid 303`, `Trance`, `Octave`).
+  - **Step Modulator (ModSlot type 2)**: расширен до **16 шагов** (`steps[16]`, длина `1..16`, 4 режима сглаживания: `Step / Linear / Smooth S-curve / Decay`), интерактивный 16-столбцовый `Compose Canvas` с живой кривой сглаживания и 5 пресетами.
+- **Полная сериализация сессий и бандлов (`Extra.kt`, `Bundle.kt`, `GravUi.kt`, `GenomeUi.kt`)**:
+  - Сохранение и загрузка роутинга дорожек (`inSrc` / `outDst`) и внешних Sidechain-источников с корректным переназначением ID дорожек через `idMap`.
+  - Сохранение и восстановление **Take Lanes** (дублей Loop Record), 16-шагового модулятора, 16-шаговой матрицы арпеджиатора и всех **248** параметров **Studio EQ**.
+  - Кнопки `Save` / `User` для пользовательских пресетов **GravSynth**, **GravFX** и **Genome** с автоматической упаковкой пресетов и сэмплов Slicer в `.treedaw` бандлы.
+- **Мастер-шина и мульти-форматный экспорт стемов с LUFS (`Engine.h`, `Engine.cpp`, `EngineAudio.cpp`, `EngineRender.cpp`, `native-lib.cpp`, `Native.kt`, `Model.kt`, `Dialogs.kt`)**:
+  - Экспорт отдельных дорожек, групповых шин (`GRP`) и изолированных **Return-шин** (`Return A Reverb` и `Return B Delay`) в один клик с опцией **`Preserve Master FX`** (прогон каждого стема через Return-посылы и мастер-цепочку `Master Clipper 4x HQ + Limiter`).
+  - Встроенный измеритель и нормализация громкости по стандарту **ITU-R BS.1770-4 Integrated LUFS** (K-взвешивание, 400 мс блоки с перекрытием 75%, двойной гейт -70 LUFS / -10 LU и True-Peak защита `-1.0 dBFS`): режимы `Off`, `Peak -0.3 dBFS`, `-14 LUFS`, `-16 LUFS` и `-23 LUFS`.
+- **Оптимизация производительности UI и DSP (`EngineAudio.cpp`, `ArrangeUi.kt`, `DeviceRack.kt`)**:
+  - O(1) fast-path в `renderAudio()` для неактивных дорожек в Arrangement и быстрый пропуск цикла `MOD_ROUTES` при отсутствии маршрутов на 32+ дорожках.
+  - Кэширование нормализованной геометрии форм волн `Peak + RMS` через `remember` с GPU-трансформацией матрицы и переиспользование `Path` с `.rewind()` в `ArrangeUi.kt` и `DeviceRack.kt` для плавных 60 FPS без аллокаций в цикле отрисовки.
+
+### English
+- **External Sidechain & Dynamic EQ (`Effects.h`, `MultiFx.h`, `ProEq.h`, `Engine.h`, `Engine.cpp`, `EngineAudio.cpp`, `DeviceRack.kt`, `EqProPanel.kt`)**:
+  - Unified external sidechain routing (`fxSidechainSrc`) with topological track execution ordering (zero buffer latency) and full `rackChains` support.
+  - Added external sidechain (`Audio From`, `Pre/Post`, `SC Off/LP/BP/HP` filter, `SC Freq`, `SC Q`, and `Listen 🎧`) to **Compressor** (type 1), **Gate** (type 11), and **Multi-FX** (type 18).
+  - **Studio EQ (Pro EQ, type 27)**: global external sidechain (`ext 3..5`), per-band detector source (`Internal / Ext SC`), and per-band dynamic attack/release controls (`Dyn Atk` / `Dyn Rel`) across all 16 bands.
+- **16-Step Arpeggiator Matrix & Step Modulator (`Harmony.h`, `Engine.h`, `Engine.cpp`, `EngineAudio.cpp`, `native-lib.cpp`, `Native.kt`, `HarmonyEngineUi.kt`, `DeviceRack.kt`)**:
+  - **Arpeggiator (`HarmonyFx`)**: 16-step visual matrix with `Gate` (`Rest / Staccato / Normal / Tie`), `Velocity`, and `Pitch Offset` (`-24..+24` st), `4/8/12/16` step loop length, live step cursor, and 6 presets (`Flat`, `Bounce`, `Euclid 5/16`, `Acid 303`, `Trance`, `Octave`).
+  - **Step Modulator (ModSlot type 2)**: expanded to **16 steps** (`steps[16]`, length `1..16`, 4 smoothing modes: `Step / Linear / Smooth S-curve / Decay`), interactive 16-bar `Compose Canvas` with live smoothing curve preview, and 5 presets.
+- **Full Session & Bundle Persistence (`Extra.kt`, `Bundle.kt`, `GravUi.kt`, `GenomeUi.kt`)**:
+  - Serializes and restores track routing (`inSrc` / `outDst`) and external sidechain sources with automatic `idMap` track ID remapping on load.
+  - Saves and restores **Take Lanes** (Loop Record sub-lanes), 16-step modulator states, 16-step arpeggiator matrices, and all **248** **Studio EQ** extended parameters.
+  - Added `Save` / `User` preset controls for **GravSynth**, **GravFX**, and **Genome**, packing custom presets and Slicer samples into `.treedaw` bundles.
+- **Master Bus & Multi-Format Stems Export with LUFS (`Engine.h`, `Engine.cpp`, `EngineAudio.cpp`, `EngineRender.cpp`, `native-lib.cpp`, `Native.kt`, `Model.kt`, `Dialogs.kt`)**:
+  - One-click multi-stem export for individual tracks, Group buses (`GRP`), and isolated **Return buses** (`Return A Reverb` & `Return B Delay`) with **`Preserve Master FX`** (routes each stem through its Return sends and Master `Clipper 4x HQ + Limiter` chain).
+  - Built-in **ITU-R BS.1770-4 Integrated LUFS** loudness metering & normalization (K-weighted biquads, 400 ms blocks with 75% overlap, -70 LUFS / -10 LU dual gating, and `-1.0 dBFS` True-Peak ceiling): `Off`, `Peak -0.3 dBFS`, `-14 LUFS`, `-16 LUFS`, and `-23 LUFS`.
+- **UI & DSP Performance Optimization (`EngineAudio.cpp`, `ArrangeUi.kt`, `DeviceRack.kt`)**:
+  - Added O(1) fast-path in `renderAudio()` for idle Arrangement tracks and fast `MOD_ROUTES` skip on 32+ track projects.
+  - Cached normalized `Peak + RMS` waveform `Path` geometry via `remember` with GPU matrix transforms and reused `Path` instances with `.rewind()` in `ArrangeUi.kt` and `DeviceRack.kt` for allocation-free 60 FPS rendering.
+
 ## 0.4.0-beta44.8 (Interactive Warp Markers, Audio/MIDI Track Routing, Freeze/Flatten, Take Lanes & MIDI Learn Ctrl+M)
 
 ### Русский
