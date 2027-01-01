@@ -117,7 +117,7 @@ struct ModMod : Effect {
 //   0..59   модули m*10: [0] on, [1..8] параметры p0..p7
 //   60..65  позиция модуля в цепи (сортировка по значению; меняя местами значения, меняем порядок)
 //   70..81  LFO k (2): rate, shape (Sine, Tri, Saw, Square, S&H), sync, div, -, -
-//   90..92  Env Follower: attack, release, gain
+//   90..92  Env Follower: attack, release, gain; 93..98 Sidechain (93 src, 94 Pre/Post, 95 filter, 96 freq, 97 Q, 98 Listen)
 //   100..123 матрица (8 строк: источник 0 нет / 1 LFO1 / 2 LFO2 / 3 Env, приёмник 0 нет или 1 + модуль*8 + параметр, глубина -1..1)
 //   124 общий Mix, 125 Out (дБ: 0..1 -> -12..+12)
 //   128..130 усиление полос OTT (дБ), 131 Env Follower, 132/133 LFO1/2 (только чтение)
@@ -125,6 +125,7 @@ struct MultiFxCore {
     static constexpr int NM = 6, EXT_N = 136, WRITABLE = 126;
     Effect* mod[NM]; bool on[NM]; float pos[NM]; int order[NM]; float e[EXT_N];
     float lfoPh[2] = {0.f, 0.f}, lfoVal[2] = {0.f, 0.f}, lfoSh[2] = {0.f, 0.f}, envF = 0.f, mixV = 1.f, outDb = 0.f;
+    Biquad scF[2];
     bool anyOnFlag = false;
     MultiFxCore(bool ottOn) {
         mod[0] = new ModDist(); mod[1] = new FxOtt(); mod[2] = new ModMod(); mod[3] = new FxDelay(); mod[4] = new FxReverb(); mod[5] = new FxEq();
@@ -132,10 +133,10 @@ struct MultiFxCore {
         static const float defPos[NM] = {0, 1, 2, 4, 5, 3};
         for (int m = 0; m < NM; m++) { on[m] = (m == 1 && ottOn); e[m * 10] = on[m] ? 1.f : 0.f; for (int i = 0; i < 8; i++) e[m * 10 + 1 + i] = mod[m]->p[i]; pos[m] = defPos[m]; e[60 + m] = defPos[m]; }
         for (int k = 0; k < 2; k++) { e[70 + k * 6] = 0.4f; e[71 + k * 6] = 0.f; e[72 + k * 6] = 0.f; e[73 + k * 6] = 3.f; }
-        e[90] = 0.2f; e[91] = 0.4f; e[92] = 0.5f; e[124] = 1.f; e[125] = 0.5f; sortOrder();
+        e[90] = 0.2f; e[91] = 0.4f; e[92] = 0.5f; e[96] = 0.5f; e[97] = 0.1f; e[124] = 1.f; e[125] = 0.5f; sortOrder();
     }
     ~MultiFxCore() { for (auto* m : mod) delete m; }
-    void reset() { for (auto* m : mod) m->reset(); envF = 0.f; }
+    void reset() { for (auto* m : mod) m->reset(); scF[0].reset(); scF[1].reset(); envF = 0.f; }
     bool anyOn() const { return anyOnFlag; }
     void sortOrder() { for (int i = 0; i < NM; i++) order[i] = i; for (int i = 1; i < NM; i++) { int k = order[i], j = i - 1; while (j >= 0 && pos[order[j]] > pos[k]) { order[j + 1] = order[j]; j--; } order[j + 1] = k; } }   // вставками: без аллокаций в аудиопотоке
     void setExt(int i, float v) {
@@ -159,9 +160,25 @@ struct MultiFxCore {
             float ph = lfoPh[k]; int sh = (int)q[1]; (void)old;
             lfoVal[k] = sh == 0 ? std::sin(TWO_PI_F * ph) : sh == 1 ? 1.f - 4.f * std::fabs(ph - 0.5f) : sh == 2 ? 2.f * ph - 1.f : sh == 3 ? (ph < 0.5f ? 1.f : -1.f) : lfoSh[k];
         }
-        { float pk = 0.f; for (int i = 0; i < n; i++) pk = std::max(pk, std::max(std::fabs(l[i]), std::fabs(r[i])));
+        const int scMode = std::max(0, std::min(3, (int)std::lround(e[95])));
+        const bool extSc = e[93] >= 1.f && c.scL != nullptr && c.scR != nullptr;
+        const bool scListen = e[98] > 0.5f;
+        if (scMode > 0) {
+            static const int ft[3] = {BQ_LP, BQ_BP, BQ_HP};
+            float fHz = 20.f * std::pow(500.f, clampf(e[96], 0.f, 1.f));
+            float q = 0.5f + clampf(e[97], 0.f, 1.f) * 7.5f;
+            scF[0].set(ft[scMode - 1], fHz, q); scF[1].set(ft[scMode - 1], fHz, q);
+        }
+        { float pk = 0.f;
+          for (int i = 0; i < n; i++) {
+              float sl = extSc ? c.scL[i] : l[i], sr = extSc ? c.scR[i] : r[i];
+              if (scMode > 0) { sl = scF[0].proc(sl); sr = scF[1].proc(sr); }
+              pk = std::max(pk, std::max(std::fabs(sl), std::fabs(sr)));
+              if (scListen) { l[i] = sl; r[i] = sr; }
+          }
           float at = 1.f - std::exp(-(float)n / (expMap(e[90], 1.f, 200.f) * 0.001f * SR)), rl = 1.f - std::exp(-(float)n / (expMap(e[91], 20.f, 1500.f) * 0.001f * SR));
           envF += (pk - envF) * (pk > envF ? at : rl); }
+        if (scListen) return;
         const float envOut = clampf(envF * (1.f + e[92] * 8.f), 0.f, 1.f);
         for (int m = 0; m < NM; m++) for (int i = 0; i < 8; i++) mod[m]->m[i] = 0.f;
         for (int s = 0; s < 8; s++) {

@@ -409,22 +409,35 @@ struct FxTrem : Effect {
     }
 };
 
-// 11 Gate: thresh, release, floor
+// 11 Gate: thresh, release, floor + внешний Sidechain (x[0] источник, x[1] Pre/Post, x[2] фильтр 0..3, x[3] Freq, x[4] Q, x[5] Listen)
 struct FxGate : Effect {
     float env = 0, g = 0;
-    FxGate() { p[0] = 0.3f; p[1] = 0.3f; p[2] = 0.f; }
-    void reset() override { env = 0; g = 0; }
-    void process(float* l, float* r, int n, const FxCtx&) override {
+    Biquad sf[2];
+    FxGate() { p[0] = 0.3f; p[1] = 0.3f; p[2] = 0.f; x[3] = 0.5f; x[4] = 0.1f; }
+    void reset() override { env = 0; g = 0; sf[0].reset(); sf[1].reset(); }
+    void process(float* l, float* r, int n, const FxCtx& c) override {
         float th = dbToLin(-70.f + v(0) * 70.f), fl = v(2) < 0.01f ? 0.f : dbToLin(-80.f + v(2) * 80.f);
         float rl = std::exp(-1.f / (expMap(v(1), 5.f, 500.f) * 0.001f * SR));
+        const int fMode = std::max(0, std::min(3, (int)std::lround(x[2])));
+        const bool ext = x[0] >= 1.f && c.scL != nullptr && c.scR != nullptr;
+        const bool listen = x[5] > 0.5f;
+        if (fMode > 0) {
+            static const int ft[3] = {BQ_LP, BQ_BP, BQ_HP};
+            float fHz = 20.f * std::pow(500.f, clampf(x[3], 0.f, 1.f));
+            float q = 0.5f + clampf(x[4], 0.f, 1.f) * 7.5f;
+            sf[0].set(ft[fMode - 1], fHz, q); sf[1].set(ft[fMode - 1], fHz, q);
+        }
         for (int i = 0; i < n; i++) {
-            float lv = std::max(std::fabs(l[i]), std::fabs(r[i]));
+            float sl = ext ? c.scL[i] : l[i], sr = ext ? c.scR[i] : r[i];
+            if (fMode > 0) { sl = sf[0].proc(sl); sr = sf[1].proc(sr); }
+            float lv = std::max(std::fabs(sl), std::fabs(sr));
             env = lv > env ? lv : env * 0.9995f;
             float tgt = env > th ? 1.f : fl;
             g = tgt > g ? g + (tgt - g) * 0.05f : tgt + (g - tgt) * rl;
-            l[i] *= g; r[i] *= g;
+            if (listen) { l[i] = sl; r[i] = sr; }
+            else { l[i] *= g; r[i] *= g; }
         }
-        meter = g < 0.999f ? -linToDb(std::max(g, 1e-4f)) : 0.f;
+        meter = (!listen && g < 0.999f) ? -linToDb(std::max(g, 1e-4f)) : 0.f;
     }
 };
 

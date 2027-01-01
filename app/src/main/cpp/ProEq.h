@@ -24,7 +24,7 @@ struct FxProEq : Effect {
 
     struct Params {
         bool used = false, on = true; int type = BELL; float freq = 1000.f, gain = 0.f, q = 1.f; int slope = 1, stereo = ST;
-        float dynRange = 0.f, dynThresh = -24.f;
+        float dynRange = 0.f, dynThresh = -24.f, dynAtk = 0.f, dynRel = 0.f; int dynSc = 0;
     };
     /** Секция: SVF 2-го порядка (Cytomic) или TPT-звено 1-го порядка. y = m0*x + m1*band + m2*low. */
     struct Sec { double g = 0.1, k = 1.4, m0 = 1, m1 = 0, m2 = 0; bool one = false; double a1 = 0, a2 = 0, a3 = 0;
@@ -83,7 +83,7 @@ struct FxProEq : Effect {
 
     // ---------------- состояние
     Params prm[BANDS];
-    int analyzerMode = 0, scaleIdx = 1, soloReq = 0;   // soloReq: 0 нет, k = полоса k-1
+    int analyzerMode = 0, scaleIdx = 1, soloReq = 0, scSrc = 0, scPrePost = 0, scListen = 0;   // soloReq: 0 нет, k = полоса k-1
 
     struct Chain { Design d; int stereo = ST, type = BELL, slope = 1; double z1[2][MAXSEC] = {}, z2[2][MAXSEC] = {};
         void clear() { for (int c = 0; c < 2; c++) for (int s = 0; s < MAXSEC; s++) z1[c][s] = z2[c][s] = 0; }
@@ -117,6 +117,12 @@ struct FxProEq : Effect {
         if (i == 0) analyzerMode = std::max(0, std::min(2, (int)std::lround(v)));
         else if (i == 1) scaleIdx = std::max(0, std::min(2, (int)std::lround(v)));
         else if (i == 2) soloReq = std::max(0, std::min(BANDS, (int)std::lround(v)));
+        else if (i == 3) scSrc = std::max(0, std::min(64, (int)std::lround(v)));
+        else if (i == 4) scPrePost = v > 0.5f ? 1 : 0;
+        else if (i == 5) scListen = v > 0.5f ? 1 : 0;
+        else if (i >= 176 && i < 176 + BANDS) prm[i - 176].dynAtk = v <= 0.01f ? 0.f : clampf(v, 0.5f, 200.f);
+        else if (i >= 216 && i < 216 + BANDS) prm[i - 216].dynRel = v <= 0.01f ? 0.f : clampf(v, 10.f, 1500.f);
+        else if (i >= 232 && i < 232 + BANDS) prm[i - 232].dynSc = v > 0.5f ? 1 : 0;
         else if (i >= BASE && i < STATE_N) {
             Params& b = prm[(i - BASE) / PER];
             switch ((i - BASE) % PER) {
@@ -137,6 +143,10 @@ struct FxProEq : Effect {
         if (i == 0) return (float)analyzerMode;
         if (i == 1) return (float)scaleIdx;
         if (i == 2) return (float)soloReq;
+        if (i == 3) return (float)scSrc; if (i == 4) return (float)scPrePost; if (i == 5) return (float)scListen;
+        if (i >= 176 && i < 176 + BANDS) return prm[i - 176].dynAtk;
+        if (i >= 216 && i < 216 + BANDS) return prm[i - 216].dynRel;
+        if (i >= 232 && i < 232 + BANDS) return (float)prm[i - 232].dynSc;
         if (i < BASE || i >= STATE_N) return 0.f;
         const Params& b = prm[(i - BASE) / PER];
         switch ((i - BASE) % PER) {
@@ -163,7 +173,7 @@ struct FxProEq : Effect {
     }
     static void flush(double& z) { if (!(std::fabs(z) > 1e-20) || !std::isfinite(z)) z = 0; }
 
-    void processBand(int i, float* l, float* r, int n, float sm) {
+    void processBand(int i, float* l, float* r, const float* scL, const float* scR, int n, float sm) {
         const Params& b = prm[i]; BandRt& s = rt[i];
         const float target = (b.used && b.on) ? 1.f : 0.f;
         if (target == 0.f && s.wet <= 0.f) { s.live = false; s.dyn = 0; s.env = 0; dynUi[i].store(0.f, std::memory_order_relaxed); return; }
@@ -196,10 +206,12 @@ struct FxProEq : Effect {
             else if (c.type == HIGHSHELF) { d.k = 1.41421356; d.m0 = 1; d.m1 = -d.k; d.m2 = -1; }
             else { d.k = 1.0 / std::max(0.1f, c.type == TILT ? 0.5f : q); d.m0 = 0; d.m1 = d.k; d.m2 = 0; }
             d.prep();
-            const float atS = clampf(2.f / freq, 0.003f, 0.030f), rlS = clampf(10.f / freq, 0.060f, 0.300f);
+            const float atS = b.dynAtk > 0.01f ? (b.dynAtk * 0.001f) : clampf(2.f / freq, 0.003f, 0.030f);
+            const float rlS = b.dynRel > 0.01f ? (b.dynRel * 0.001f) : clampf(10.f / freq, 0.060f, 0.300f);
             const double at = 1.0 - std::exp(-1.0 / (atS * SR)), rl = 1.0 - std::exp(-1.0 / (rlS * SR));
+            const bool useExt = b.dynSc != 0 && scL != nullptr && scR != nullptr;
             for (int k = 0; k < n; k++) {
-                float a, bb; int nch; route(c.stereo, l[k], r[k], a, bb, nch);
+                float a, bb; int nch; route(c.stereo, useExt ? scL[k] : l[k], useExt ? scR[k] : r[k], a, bb, nch);
                 double y = d.tick(a, s.dz1[0], s.dz2[0]), pw = y * y;
                 if (nch == 2) { const double y2 = d.tick(bb, s.dz1[1], s.dz2[1]); pw = std::max(pw, y2 * y2); }
                 s.env += (pw - s.env) * (pw > s.env ? at : rl);
@@ -228,7 +240,10 @@ struct FxProEq : Effect {
         if (!std::isfinite(l[n - 1]) || !std::isfinite(r[n - 1])) { s.live = false; s.wet = 0; for (int k = 0; k < n; k++) l[k] = r[k] = 0.f; }
     }
 
-    void process(float* l, float* r, int n, const FxCtx&) override {
+    void process(float* l, float* r, int n, const FxCtx& ctx) override {
+        if (scListen != 0 && scSrc >= 1 && ctx.scL != nullptr && ctx.scR != nullptr) {
+            std::memcpy(l, ctx.scL, sizeof(float) * n); std::memcpy(r, ctx.scR, sizeof(float) * n); meter = 0.f; return;
+        }
         const float outT = std::pow(10.f, (v(0) - 0.5f) * 48.f / 20.f), mixT = v(1);
         if (!primed) { gOut = outT; gMix = mixT; primed = true; }
         float maxGr = 0.f;
@@ -242,7 +257,8 @@ struct FxProEq : Effect {
                 dl[k] = L[k]; dr[k] = R[k];
                 preRing[(wp + k) & (RING - 1)].store(0.5f * (L[k] + R[k]), std::memory_order_relaxed);
             }
-            for (int i = 0; i < BANDS; i++) { processBand(i, L, R, m, sm); maxGr = std::max(maxGr, -rt[i].dyn); }
+            const float* sL = ctx.scL ? (ctx.scL + off) : nullptr; const float* sR = ctx.scR ? (ctx.scR + off) : nullptr;
+            for (int i = 0; i < BANDS; i++) { processBand(i, L, R, sL, sR, m, sm); maxGr = std::max(maxGr, -rt[i].dyn); }
             const float go = gOut + (outT - gOut) * sm, mx = gMix + (mixT - gMix) * sm;
             for (int k = 0; k < m; k++) {
                 const float a = (float)(k + 1) / m, og = gOut + (go - gOut) * a, mg = gMix + (mx - gMix) * a;
@@ -320,8 +336,9 @@ struct FxProEq : Effect {
         }
     }
     float getExt(int i) const override {
-        if (i >= 0 && i < STATE_N) return paramValue(i);
+        if (i >= 0 && i < T_DYN) return paramValue(i);
         if (i >= T_DYN && i < T_DYN + BANDS) return dynUi[i - T_DYN].load(std::memory_order_relaxed);
+        if (i >= T_DYN + BANDS && i < T_PRE) return paramValue(i);
         if (i >= T_PRE && i < T_END) { if (i == T_PRE || tele.empty()) refreshTelemetry(); return tele[i - T_PRE]; }
         return 0.f;
     }

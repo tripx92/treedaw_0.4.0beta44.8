@@ -298,7 +298,7 @@ void Engine::applyCmd(const Cmd& c) {
             if (okT(c.a) && c.b >= 0 && c.b < FX_SLOTS) { Effect* o = trk[c.a].fx[c.b]; trk[c.a].fx[c.b] = (Effect*)c.ptr; retire(4, o); } else retire(4, c.ptr);
             break;
         case OP_FX_SET: if (okT(c.a) && c.b >= 0 && c.b < FX_SLOTS && trk[c.a].fx[c.b] && c.c >= 0 && c.c < 8) trk[c.a].fx[c.b]->p[c.c] = c.f1; break;
-        case OP_FX_EXT: if (okT(c.a) && c.b >= 0 && c.b < FX_SLOTS && trk[c.a].fx[c.b] && c.c >= 0 && c.c < 256) trk[c.a].fx[c.b]->setExt(c.c, c.f1); break;
+        case OP_FX_EXT: if (okT(c.a) && c.b >= 0 && c.b < FX_SLOTS && trk[c.a].fx[c.b] && c.c >= 0 && c.c < 256) { trk[c.a].fx[c.b]->setExt(c.c, c.f1); if (c.c == 0 || c.c == 3 || c.c == 93) orderDirty = true; } break;
         case OP_FX_BYPASS: if (okT(c.a) && c.b >= 0 && c.b < FX_SLOTS) trk[c.a].fxOn[c.b] = c.c == 0; break;
         case OP_FX_MOVE: {
             if (!okT(c.a) || c.b < 0 || c.b >= FX_SLOTS || c.c < 0 || c.c >= FX_SLOTS || c.b == c.c) break;
@@ -322,7 +322,9 @@ void Engine::applyCmd(const Cmd& c) {
             switch (c.c) {
                 case 0: m.type = (uint8_t)c.f1; break; case 1: m.rate = c.f1; break; case 2: m.shape = (uint8_t)c.f1; break;
                 case 3: m.sync = c.f1 > 0.5f; break; case 4: m.value = c.f1; break;
-                default: if (c.c >= 10 && c.c < 18) m.steps[c.c - 10] = c.f1;
+                case 5: m.stepCount = (uint8_t)std::max(1, std::min(16, (int)std::lround(c.f1))); break;
+                case 6: m.stepSmooth = (uint8_t)std::max(0, std::min(3, (int)std::lround(c.f1))); break;
+                default: if (c.c >= 10 && c.c < 26) m.steps[c.c - 10] = c.f1;
             }
             break;
         }
@@ -392,6 +394,10 @@ void Engine::rebuildOrder() {
             if (src >= 0 && trk[src].exists && rRank[src] <= rRank[t]) { rRank[src] = rRank[t] + 1; chg = true; }
             int dst = trk[t].outDst;
             if (dst >= 0 && trk[dst].exists && rRank[t] <= rRank[dst]) { rRank[t] = rRank[dst] + 1; chg = true; }
+            for (int s = 0; s < FX_SLOTS; s++) if (trk[t].fx[s] && trk[t].fxOn[s]) {
+                int sc = fxSidechainSrc(trk[t].fx[s]);
+                if (sc >= 0 && sc != t && trk[sc].exists && rRank[sc] <= rRank[t]) { rRank[sc] = rRank[t] + 1; chg = true; }
+            }
         }
         if (!chg) break;
     }
@@ -681,7 +687,7 @@ void Engine::runFrames(float* out, int frames, const float* in, int inCh) {
         processChunk(n, inL, inR, oL, oR);
         if (out) for (int i = 0; i < n; i++) { out[(done + i) * 2] = oL[i]; out[(done + i) * 2 + 1] = oR[i]; }
         if (capOut) {
-            if (capTrack >= 0) for (int i = 0; i < n; i++) { capOut[(done + i) * 2] = capBufL[i]; capOut[(done + i) * 2 + 1] = capBufR[i]; }
+            if ((capTrack >= 0 || renderRetBus > 0) && !renderWithMasterFx) for (int i = 0; i < n; i++) { capOut[(done + i) * 2] = capBufL[i]; capOut[(done + i) * 2 + 1] = capBufR[i]; }
             else for (int i = 0; i < n; i++) { capOut[(done + i) * 2] = oL[i]; capOut[(done + i) * 2 + 1] = oR[i]; }
         }
         done += n;
@@ -709,7 +715,7 @@ void Engine::processChunk(int n, const float* inL, const float* inR, float* outL
     std::memset(mixL, 0, sizeof(float) * n); std::memset(mixR, 0, sizeof(float) * n);
     for (int i = 0; i < nOrder; i++) updateMods(order[i], n);
     for (int k = 0; k < 2; k++) for (int t = 0; t < MAX_TRACKS; t++) scNeed[k][t] = false;
-    for (int i = 0; i < nOrder; i++) { const Track& Tq = trk[order[i]]; for (int s = 0; s < FX_SLOTS; s++) if (Tq.fx[s] && Tq.fxOn[s] && Tq.fx[s]->type == 1 && Tq.fx[s]->x[0] >= 1.f) { int src = (int)Tq.fx[s]->x[0] - 1; if (src >= 0 && src < MAX_TRACKS && src != order[i]) scNeed[Tq.fx[s]->x[1] > 0.5f ? 1 : 0][src] = true; } }
+    for (int i = 0; i < nOrder; i++) { const Track& Tq = trk[order[i]]; for (int s = 0; s < FX_SLOTS; s++) if (Tq.fx[s] && Tq.fxOn[s]) { int pp = 0, src = fxSidechainSrc(Tq.fx[s], &pp); if (src >= 0 && src != order[i]) scNeed[pp][src] = true; } }
     computeAudible(); recalcPdc();
     const int scSrc = scopeSource.load(std::memory_order_relaxed); const bool scOn = analyzerOn.load(std::memory_order_relaxed);
     if (scSrc != scopeLast) { scopeLast = scSrc; if (scSrc >= 0) { for (int k = 0; k < SCOPE_N; k++) scopeRing[0][k] = scopeRing[1][k] = 0.f; } }
@@ -728,7 +734,7 @@ void Engine::processChunk(int n, const float* inL, const float* inR, float* outL
         processTrack(t, n, inL, inR);
     }
 
-    bool skipRet = renderMaskOn && capTrack >= 0;
+    bool skipRet = renderMaskOn && capTrack >= 0 && !renderWithMasterFx;
     if (!skipRet) {
         float gA = faderToGain(retVol[0]), gB = faderToGain(retVol[1]);
         reverb.room = 0.6f + retP[0][0] * 0.38f; reverb.damp = retP[0][1] * 0.8f; reverb.width = retP[0][2];
@@ -742,7 +748,9 @@ void Engine::processChunk(int n, const float* inL, const float* inR, float* outL
             float inBL = retL[1][i] + a * sAB, inBR = retR[1][i] + b * sAB;
             pingpong.proc(inBL, inBR, dt, fb, tone, 1.f, c, d);
             a *= gA; b *= gA; c *= gB; d *= gB;
-            mixL[i] += a + c; mixR[i] += b + d;
+            if (renderRetBus == 1) { capBufL[i] = a; capBufR[i] = b; mixL[i] = a; mixR[i] = b; }
+            else if (renderRetBus == 2) { capBufL[i] = c; capBufR[i] = d; mixL[i] = c; mixR[i] = d; }
+            else { mixL[i] += a + c; mixR[i] += b + d; }
             pa = std::max(pa, std::fabs(a)); pb = std::max(pb, std::fabs(b)); qa = std::max(qa, std::fabs(c)); qb = std::max(qb, std::fabs(d));
         }
         mtrR[0] = std::max(mtrR[0].load(), pa); mtrR[1] = std::max(mtrR[1].load(), pb);
@@ -1229,7 +1237,31 @@ void Engine::hxSet(int t, int id, float v) {
         case 13: H.randChance = std::max(0.f, std::min(1.f, v)); break;
         case 14: H.randSpan = std::max(1, std::min(24, i)); break;
         case 15: H.velHuman = std::max(0.f, std::min(1.f, v)); break;
+        case 16: H.stepOn = v > 0.5f; break;
+        case 17: H.stepLen = std::max(1, std::min(16, i)); break;
+        case 18: H.applyStepPreset(i); H.stepOn = true; break;
+        default:
+            if (id >= 32 && id < 48) H.stepGate[id - 32] = (uint8_t)std::max(0, std::min(3, i));
+            else if (id >= 48 && id < 64) H.stepVel[id - 48] = std::max(0.05f, std::min(1.f, v));
+            else if (id >= 64 && id < 80) H.stepPitch[id - 64] = (int8_t)std::max(-24, std::min(24, i));
+            break;
     }
+}
+
+int Engine::harmStepGet(int trk, float* out64) {
+    if (trk < 0 || trk >= MAX_TRACKS || !out64) return 0;
+    const hm::HarmonyFx& H = this->trk[trk].hx;
+    for (int i = 0; i < 16; i++) { out64[i] = (float)H.stepGate[i]; out64[16 + i] = H.stepVel[i]; out64[32 + i] = (float)H.stepPitch[i]; }
+    out64[48] = H.stepOn ? 1.f : 0.f; out64[49] = (float)H.stepLen; out64[50] = (float)H.stepCur;
+    return 51;
+}
+
+int Engine::modStepGet(int trk, int slot, float* out20) {
+    if (trk < 0 || trk >= MAX_TRACKS || slot < 0 || slot >= MOD_SLOTS || !out20) return 0;
+    const ModSlot& m = this->trk[trk].mod[slot];
+    for (int i = 0; i < 16; i++) out20[i] = m.steps[i];
+    out20[16] = (float)m.stepCount; out20[17] = (float)m.stepSmooth;
+    return 18;
 }
 
 int Engine::harmLast(int trk, int* out, int cap) {

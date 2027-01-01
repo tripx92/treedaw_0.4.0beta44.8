@@ -101,8 +101,8 @@ inline double clipEndBeat(const ClipCfg& c) {
 }
 
 struct ModSlot {
-    uint8_t type = 0, shape = 0, sync = 1;
-    float rate = 0.5f, value = 0.5f, steps[8] = {0.f, 0.5f, 1.f, 0.5f, 0.25f, 0.75f, 0.5f, 0.1f};
+    uint8_t type = 0, shape = 0, sync = 1, stepCount = 16, stepSmooth = 0;
+    float rate = 0.5f, value = 0.5f, steps[16] = {0.f, 0.5f, 1.f, 0.5f, 0.25f, 0.75f, 0.5f, 0.1f, 0.8f, 0.4f, 0.9f, 0.3f, 0.6f, 0.2f, 0.7f, 0.15f};
     float phase = 0, out = 0, hold = 0, prevRand = 0, lastPh = 0;
     Rng rng;
 };
@@ -167,7 +167,7 @@ struct Ring {
 };
 
 struct RenderJob {
-    int source = 0;          // 0 мастер, 1 трек/группа (с потомками)
+    int source = 0;          // 0 мастер, 1 трек/группа (с потомками), 3 Return A (Reverb), 4 Return B (Delay)
     int srcTrack = 0;
     int startScene = -1;     // -1 = с текущего состояния сессии
     double beats = 16;       // длина в долях
@@ -177,6 +177,9 @@ struct RenderJob {
     int bits = 24;           // 16 / 24 / 32f
     int sampleRate = 48000;  // частота файла экспорта: 48000 (как внутри) или 44100 (полифазный ресемплинг)
     bool dither = true, normalize = false;
+    int normMode = 0;        // 0 выкл, 1 Peak -0.3 dBFS, 2 LUFS (ITU-R BS.1770-4)
+    float targetLufs = -14.f;// целевая громкость LUFS при normMode == 2
+    bool incMasterFx = false;// прогонять стем через Return-шины и мастер-обработку (Clipper/Limiter)
     bool wrapTail = false;   // Bounce: хвост эффектов накладывается на начало петли (для зацикленных клипов)
     bool dryClips = false;   // Consolidate: захват чистого выхода клипов/инструмента до FX и фейдера
 };
@@ -201,7 +204,9 @@ public:
     int seqGet(int t, int s, float* out, int cap);   // 0 - клип не секвенсорный
     void seqSet(int t, int s, int packed, float v) { cmd(OP_SEQ_SET, t, s, packed, v, 0, nullptr); }
     int captureGet(int trk, float* out, int cap, float* lenBeats);
-    int harmLast(int trk, int* out, int cap);   // последний аккорд Harmony Engine дорожки (для детектора в UI; чтение без блокировок)   // Capture MIDI: ноты дорожки из кольца последних 256 событий
+    int harmLast(int trk, int* out, int cap);
+    int harmStepGet(int trk, float* out64);
+    int modStepGet(int trk, int slot, float* out20);   // последний аккорд Harmony Engine дорожки (для детектора в UI; чтение без блокировок)   // Capture MIDI: ноты дорожки из кольца последних 256 событий
     bool swapClips(int t, int s, int t2, int s2);   // UI-поток: меняет содержимое двух слотов местами (пустой слот тоже допустим)
     /** UI-поток: упаковка огибающих клипа в cenv::Set и атомарная передача (data: [nLanes, {target, slot, param, linked, loopLen, nPts, {beat, value, curve}*}*]). n == 0 или nLanes == 0 удаляет. */
     bool putClipEnv(int t, int s, const float* data, int n);
@@ -298,6 +303,19 @@ private:
     float tbL[MAX_TRACKS][CHUNK], tbR[MAX_TRACKS][CHUNK];
     float scBuf[2][2][MAX_TRACKS][CHUNK] = {};   // сайдчейн-копии дорожек: [pre/post][L/R]; живут между чанками (источник обработан позже -> берётся прошлый чанк)
     bool scNeed[2][MAX_TRACKS] = {};
+    static inline int fxSidechainSrc(const Effect* fx, int* prePost = nullptr) {
+        if (!fx) return -1;
+        float v = 0.f, pp = 0.f;
+        if (fx->type == 1 || fx->type == 11) { v = fx->x[0]; pp = fx->x[1]; }
+        else if (fx->type == 18) { v = fx->getExt(93); pp = fx->getExt(94); }
+        else if (fx->type == 27) { v = fx->getExt(3); pp = fx->getExt(4); }
+        else return -1;
+        if (v < 1.f) return -1;
+        int src = (int)v - 1;
+        if (src < 0 || src >= MAX_TRACKS) return -1;
+        if (prePost) *prePost = pp > 0.5f ? 1 : 0;
+        return src;
+    }
     float retL[2][CHUNK], retR[2][CHUNK], mixL[CHUNK], mixR[CHUNK];
     float retVol[2] = {0.85f, 0.85f}, retP[2][3] = {{0.6f, 0.4f, 1.f}, {0.2f, 0.45f, 0.6f}}, retSend[2] = {0.f, 0.f};
     float masterVol = 0.85f, xfPos = 0.5f, metroVol = 0.5f, limCeil = 0.98f; bool metroOn = false, limOn = true; bool clipOn = false; float clipDriveDb = 0.f, clipGain = 1.f; float swingPct = 50.f, grooveAmt = 0.f, grooveQuant = 0.f, grooveRand = 0.f, grooveVel = 1.f; int grooveIdx = 0, grooveBase = 1; int xfCurve = 0;
@@ -314,7 +332,7 @@ private:
     // рендер
     std::atomic<bool> offline{false}, busy{false};
     std::mutex uiTabMtx; WTable* uiTab[MAX_TRACKS][WT_SLOTS] = {};   // пользовательские таблицы (копия ссылки для UI-графиков)
-    float* capOut = nullptr; int capTrack = -1; bool capPre = false; bool capDry = false; bool renderMaskOn = false; bool renderMask[MAX_TRACKS]; bool renderIgnoreMute = false;
+    float* capOut = nullptr; int capTrack = -1; bool capPre = false; bool capDry = false; bool renderMaskOn = false; bool renderMask[MAX_TRACKS]; bool renderIgnoreMute = false; bool renderWithMasterFx = false; int renderRetBus = 0;
     float passOff = 0.f, passScale = 1.f;
     float capBufL[CHUNK], capBufR[CHUNK];
     // очереди

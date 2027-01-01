@@ -53,6 +53,18 @@ void Engine::renderAudio(int t, int n, float* L, float* Rr) {
     };
     bool have = load();
     const double bpb = bpm / (60.0 * SR);
+    if (!have && R.tailL == 0.f && R.tailR == 0.f) {
+        if (R.fmtSlot >= 0) { fmtOwner[R.fmtSlot] = -1; R.fmtSlot = -1; }
+        if (!arrOn || arrTaken[t] || !arr) return;
+        const Arr& A = *arr;
+        const double bEnd = beat + n * bpb;
+        bool anyOverlap = false;
+        for (int pi = 0; pi < A.nPlace; pi++) {
+            const ArrPlace& ap = A.pl[pi];
+            if (ap.track == t && ap.start < bEnd + 1e-6 && ap.start + ap.len > beat - 1e-6) { anyOverlap = true; break; }
+        }
+        if (!anyOverlap) return;
+    }
     if (R.fmtSlot >= 0 && (!have || mode != WM_COMPLEXPRO)) { fmtOwner[R.fmtSlot] = -1; R.fmtSlot = -1; }   // слот формант освобождается, когда клип перестал быть Complex Pro
     if (have && mode == WM_COMPLEXPRO && R.fmtSlot < 0) for (int q = 0; q < FMT_POOL; q++) if (fmtOwner[q] < 0) { fmtOwner[q] = t; R.fmtSlot = q; fmtPool[q]->reset(); break; }
     for (int i = 0; i < n; i++) {
@@ -235,7 +247,20 @@ void Engine::updateMods(int t, int n) {
                 }
                 break;
             }
-            case 2: { float ph = (float)std::fmod(beat / LFO_BEATS[pick(m.rate, 8)], 1.0); out = m.steps[(int)(ph * 8.f) & 7]; break; }
+            case 2: {
+                int sc = std::max(1, std::min(16, (int)m.stepCount));
+                float ph = (float)std::fmod(beat / LFO_BEATS[pick(m.rate, 8)], 1.0);
+                if (ph < 0.f) ph += 1.f;
+                float pos = ph * (float)sc;
+                int idx = ((int)pos) % sc, nxt = (idx + 1) % sc;
+                float fr = pos - std::floor(pos);
+                float a = m.steps[idx], b = m.steps[nxt];
+                if (m.stepSmooth == 1) out = a + (b - a) * fr;
+                else if (m.stepSmooth == 2) { float t = fr * fr * (3.f - 2.f * fr); out = a + (b - a) * t; }
+                else if (m.stepSmooth == 3) out = a * std::exp(-3.5f * fr);
+                else out = a;
+                break;
+            }
             case 3: out = std::min(1.f, R.envF * 2.f); break;
             case 4: out = m.value; break;
             case 5: out = R.lastVel; break;
@@ -307,18 +332,22 @@ void Engine::processTrack(int t, int n, const float* inL, const float* inR) {
     R.envF = pk > R.envF ? pk : R.envF * 0.93f;
     if (t == capTrack && capDry) for (int i = 0; i < n; i++) { capBufL[i] = L[i]; capBufR[i] = Rr[i]; }
     if (!T.rackChains) {
+        bool hasExtMod = false;
+        for (int r = 0; r < MOD_ROUTES; r++) { if (T.route[r].tgt == 6 && T.route[r].param >= 256 && T.route[r].src < MOD_SLOTS) { hasExtMod = true; break; } }
         for (int s = 0; s < FX_SLOTS; s++) { if (T.fx[s] && T.fxOn[s]) {
                 FxCtx fx = fc;
-                if (T.fx[s]->type == 1 && T.fx[s]->x[0] >= 1.f) { int src = (int)T.fx[s]->x[0] - 1; if (src >= 0 && src < MAX_TRACKS && src != t) { int k = T.fx[s]->x[1] > 0.5f ? 1 : 0; fx.scL = scBuf[k][0][src]; fx.scR = scBuf[k][1][src]; } }
+                { int k = 0, src = fxSidechainSrc(T.fx[s], &k); if (src >= 0 && src != t) { fx.scL = scBuf[k][0][src]; fx.scR = scBuf[k][1][src]; } }
                 int emIdx[8], emN = 0; float emBase[8], emSum[8];
-                for (int r = 0; r < MOD_ROUTES; r++) { const Route& ro = T.route[r]; if (ro.tgt == 6 && (ro.slot & 31) == s && ro.param >= 256 && ro.src < MOD_SLOTS) {
-                    int idx = ro.param - 256; float dv = T.mod[ro.src].out * ro.amount; int f = -1;
-                    for (int q = 0; q < emN; q++) if (emIdx[q] == idx) { f = q; break; }
-                    if (f < 0 && emN < 8) { f = emN++; emIdx[f] = idx; emBase[f] = T.fx[s]->getExt(idx); emSum[f] = 0.f; }
-                    if (f >= 0) emSum[f] += dv; } }
-                for (int q = 0; q < emN; q++) T.fx[s]->setExt(emIdx[q], clampf(emBase[q] + emSum[q], 0.f, 1.f));
+                if (hasExtMod) {
+                    for (int r = 0; r < MOD_ROUTES; r++) { const Route& ro = T.route[r]; if (ro.tgt == 6 && (ro.slot & 31) == s && ro.param >= 256 && ro.src < MOD_SLOTS) {
+                        int idx = ro.param - 256; float dv = T.mod[ro.src].out * ro.amount; int f = -1;
+                        for (int q = 0; q < emN; q++) if (emIdx[q] == idx) { f = q; break; }
+                        if (f < 0 && emN < 8) { f = emN++; emIdx[f] = idx; emBase[f] = T.fx[s]->getExt(idx); emSum[f] = 0.f; }
+                        if (f >= 0) emSum[f] += dv; } }
+                    for (int q = 0; q < emN; q++) T.fx[s]->setExt(emIdx[q], clampf(emBase[q] + emSum[q], 0.f, 1.f));
+                }
                 T.fx[s]->process(L, Rr, n, fx); fxMeter[t][s].store(T.fx[s]->meter, std::memory_order_relaxed);
-                for (int q = 0; q < emN; q++) T.fx[s]->setExt(emIdx[q], emBase[q]); } else fxMeter[t][s].store(0.f, std::memory_order_relaxed); }
+                if (emN > 0) for (int q = 0; q < emN; q++) T.fx[s]->setExt(emIdx[q], emBase[q]); } else fxMeter[t][s].store(0.f, std::memory_order_relaxed); }
     } else {
         float inL[512], inR[512], cL[512], cR[512]; int blk = std::min(n, 512);
         std::memcpy(inL, L, sizeof(float) * blk); std::memcpy(inR, Rr, sizeof(float) * blk);
@@ -332,7 +361,7 @@ void Engine::processTrack(int t, int n, const float* inL, const float* inR) {
             std::memcpy(cL, inL, sizeof(float) * blk); std::memcpy(cR, inR, sizeof(float) * blk);
             for (int k = 0; k < 8; k++) { int s = ch * 8 + k; if (T.fx[s] && T.fxOn[s]) {
                     FxCtx fx = fc;
-                    if (T.fx[s]->type == 1 && T.fx[s]->x[0] >= 1.f) { int src = (int)T.fx[s]->x[0] - 1; if (src >= 0 && src < MAX_TRACKS && src != t) { int sb = T.fx[s]->x[1] > 0.5f ? 1 : 0; fx.scL = scBuf[sb][0][src]; fx.scR = scBuf[sb][1][src]; } }
+                    { int sb = 0, src = fxSidechainSrc(T.fx[s], &sb); if (src >= 0 && src != t) { fx.scL = scBuf[sb][0][src]; fx.scR = scBuf[sb][1][src]; } }
                     T.fx[s]->process(cL, cR, blk, fx); fxMeter[t][s].store(T.fx[s]->meter, std::memory_order_relaxed); } else fxMeter[t][s].store(0.f, std::memory_order_relaxed); }
             float g = T.chVol[ch] / 0.85f, ang = (T.chPan[ch] + 1.f) * 0.78539816f, gL = g * std::cos(ang) * 1.4142135f, gR = g * std::sin(ang) * 1.4142135f;
             for (int i = 0; i < blk; i++) { L[i] += cL[i] * gL; Rr[i] += cR[i] * gR; }
@@ -387,7 +416,8 @@ void Engine::processTrack(int t, int n, const float* inL, const float* inR) {
     bool on = (T.active && R.audible) || (renderIgnoreMute && renderMaskOn && renderMask[t]);
     float target = on ? vol * xg : 0.f;
     float sa = clampf(T.sendA + T.mSA, 0.f, 1.f), sb = clampf(T.sendB + T.mSB, 0.f, 1.f); sa *= sa; sb *= sb;
-    const int dstTrk = (T.outDst >= 0 && T.outDst < MAX_TRACKS && T.outDst != t && trk[T.outDst].exists) ? T.outDst : T.parent;
+    const int rawDst = (T.outDst >= 0 && T.outDst < MAX_TRACKS && T.outDst != t && trk[T.outDst].exists) ? T.outDst : T.parent;
+    const int dstTrk = (rawDst >= 0 && (!renderMaskOn || renderMask[rawDst])) ? rawDst : -1;
     float* dL = dstTrk >= 0 ? tbL[dstTrk] : mixL; float* dR = dstTrk >= 0 ? tbR[dstTrk] : mixR;
     float g0 = R.gPrev, pl = 0.f, pr = 0.f;
     const bool prA = T.sendPre[0], prB = T.sendPre[1]; const float sg0 = R.sgPrev, sg1 = on ? 1.f : 0.f;

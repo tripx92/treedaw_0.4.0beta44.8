@@ -60,6 +60,55 @@ struct WavOut {
 struct Saved {
     TrackRT rt[MAX_TRACKS]; double beat, bpm; bool playing; long long lastQ, lastBi;
 };
+
+// ITU-R BS.1770-4 Integrated LUFS измеритель (48 кГц K-взвешивание + 400 мс блоки с 75% перекрытием + двойной гейт -70 LUFS / -10 LU)
+struct LufsMeter {
+    struct Biq {
+        double b0 = 1, b1 = 0, b2 = 0, a1 = 0, a2 = 0, z1 = 0, z2 = 0;
+        double proc(double x) { double y = b0 * x + z1; z1 = b1 * x - a1 * y + z2; z2 = b2 * x - a2 * y; return y; }
+    } preL, preR, rlbL, rlbR;
+    static constexpr int STEP = 4800; // 100 мс при 48 кГц
+    double ring[4] = {0, 0, 0, 0}; int rIdx = 0, rCnt = 0, subPos = 0; double subSum = 0.0;
+    std::vector<double> blocks;
+    float peak = 0.f;
+    LufsMeter() {
+        preL.b0 = preR.b0 = 1.53512485958697; preL.b1 = preR.b1 = -2.69169618940638; preL.b2 = preR.b2 = 1.19839281085285;
+        preL.a1 = preR.a1 = -1.69065929318241; preL.a2 = preR.a2 = 0.73248077421585;
+        rlbL.b0 = rlbR.b0 = 1.0; rlbL.b1 = rlbR.b1 = -2.0; rlbL.b2 = rlbR.b2 = 1.0;
+        rlbL.a1 = rlbR.a1 = -1.99004745483398; rlbL.a2 = rlbR.a2 = 0.99007225036621;
+    }
+    void push(const float* b, int n) {
+        for (int i = 0; i < n; i++) {
+            float l = b[i * 2], r = b[i * 2 + 1];
+            peak = std::max(peak, std::max(std::fabs(l), std::fabs(r)));
+            double kl = rlbL.proc(preL.proc((double)l));
+            double kr = rlbR.proc(preR.proc((double)r));
+            subSum += kl * kl + kr * kr;
+            if (++subPos >= STEP) {
+                ring[rIdx] = subSum / (double)STEP;
+                rIdx = (rIdx + 1) & 3;
+                if (rCnt < 4) rCnt++;
+                if (rCnt == 4) {
+                    double m400 = 0.25 * (ring[0] + ring[1] + ring[2] + ring[3]);
+                    if (m400 > 1e-12) {
+                        double lu = -0.691 + 10.0 * std::log10(m400);
+                        if (lu > -70.0) blocks.push_back(m400);
+                    }
+                }
+                subSum = 0.0; subPos = 0;
+            }
+        }
+    }
+    double integratedLufs() const {
+        if (blocks.empty()) return -120.0;
+        double avg1 = 0.0; for (double m : blocks) avg1 += m; avg1 /= (double)blocks.size();
+        double relGate = avg1 * 0.1; // -10 LU
+        double avg2 = 0.0; int cnt = 0;
+        for (double m : blocks) if (m >= relGate) { avg2 += m; cnt++; }
+        if (cnt == 0 || avg2 <= 1e-12) return -120.0;
+        return -0.691 + 10.0 * std::log10(avg2 / (double)cnt);
+    }
+};
 }  // namespace
 
 void Engine::resetAllFx() {
@@ -84,6 +133,8 @@ long long Engine::renderCore(const RenderJob& job, const std::function<void(cons
     bool mask[MAX_TRACKS];
     renderMaskOn = job.source == 1 && job.srcTrack >= 0 && job.srcTrack < MAX_TRACKS && trk[job.srcTrack].exists;
     renderIgnoreMute = renderMaskOn && job.ignoreMute;
+    renderRetBus = (job.source == 3) ? 1 : (job.source == 4) ? 2 : 0;
+    renderWithMasterFx = (renderMaskOn || renderRetBus > 0) && job.incMasterFx;
     capTrack = renderMaskOn ? job.srcTrack : -1; capPre = job.preFader; capDry = renderMaskOn && job.dryClips;
     for (int t = 0; t < MAX_TRACKS; t++) {
         mask[t] = !renderMaskOn;
@@ -106,23 +157,24 @@ long long Engine::renderCore(const RenderJob& job, const std::function<void(cons
         launchScene(job.startScene, true, renderMaskOn ? mask : nullptr);
     }
     const int B = 512;
+    const bool useCap = renderMaskOn || renderRetBus > 0;
     std::vector<float> tmp((size_t)B * 2), cap((size_t)B * 2);
-    capOut = renderMaskOn ? cap.data() : nullptr;
+    capOut = useCap ? cap.data() : nullptr;
     double startBeat = beat; long long total = 0;
     while (!cancel.load()) {
         double fpb = 60.0 * SR / bpm, remB = job.beats - (beat - startBeat);
         if (remB <= 1e-9) break;
         int n = (int)std::max<long long>(1, std::min<long long>(B, (long long)std::llround(remB * fpb)));
         runFrames(tmp.data(), n, nullptr, 0);
-        sink(renderMaskOn ? cap.data() : tmp.data(), n); total += n;
+        sink(useCap ? cap.data() : tmp.data(), n); total += n;
         progress.store(passOff + passScale * (float)std::min(1.0, (beat - startBeat) / std::max(1e-6, job.beats)));
     }
     long long tail = (long long)(job.tailSec * SR);
     if (tail > 0 && !cancel.load()) {
         for (int t = 0; t < MAX_TRACKS; t++) if (trk[t].exists) stopNow(t);
-        while (tail > 0 && !cancel.load()) { int n = (int)std::min<long long>(B, tail); runFrames(tmp.data(), n, nullptr, 0); sink(renderMaskOn ? cap.data() : tmp.data(), n); total += n; tail -= n; }
+        while (tail > 0 && !cancel.load()) { int n = (int)std::min<long long>(B, tail); runFrames(tmp.data(), n, nullptr, 0); sink(useCap ? cap.data() : tmp.data(), n); total += n; tail -= n; }
     }
-    capOut = nullptr; capTrack = -1; capDry = false; renderMaskOn = false; renderIgnoreMute = false;
+    capOut = nullptr; capTrack = -1; capDry = false; renderMaskOn = false; renderIgnoreMute = false; renderWithMasterFx = false; renderRetBus = 0;
     arrOn = sArrOn; arrRec = sArrRec; arrPrev = sArrPrev; for (int t = 0; t < MAX_TRACKS; t++) arrTaken[t] = sArrTaken[t];
     resetAllFx();
     for (int t = 0; t < MAX_TRACKS; t++) rt[t] = sv->rt[t];
@@ -135,11 +187,23 @@ long long Engine::renderCore(const RenderJob& job, const std::function<void(cons
 
 int Engine::renderToFd(const RenderJob& job, int fd) {
     cancel.store(false); progress.store(0.f);
+    int nm = job.normMode > 0 ? job.normMode : (job.normalize ? 1 : 0);
     float gain = 1.f;
-    if (job.normalize) {
+    if (nm == 1) {
         float peak = 0.f; passOff = 0.f; passScale = 0.5f;
         renderCore(job, [&](const float* b, int n) { for (int i = 0; i < n * 2; i++) peak = std::max(peak, std::fabs(b[i])); });
-        gain = peak > 1e-6f ? 0.95f / peak : 1.f; passOff = 0.5f;
+        gain = peak > 1e-6f ? 0.96605f / peak : 1.f; passOff = 0.5f; // -0.3 dBFS
+    } else if (nm == 2) {
+        LufsMeter lm; passOff = 0.f; passScale = 0.5f;
+        renderCore(job, [&](const float* b, int n) { lm.push(b, n); });
+        double curLufs = lm.integratedLufs();
+        if (curLufs > -70.0 && lm.peak > 1e-6f) {
+            double deltaDb = clampf(job.targetLufs, -36.f, -5.f) - curLufs;
+            double g = std::pow(10.0, deltaDb / 20.0);
+            double maxSafe = 0.89125 / (double)lm.peak; // защита от клиппирования: потолок -1.0 dBFS
+            gain = (float)std::min(g, maxSafe);
+        }
+        passOff = 0.5f;
     } else passOff = 0.f;
     WavOut w(fd, job.bits, job.dither && job.bits == 16); if (job.sampleRate == 44100) w.setRate(44100);
     long long total = renderCore(job, [&](const float* b, int n) { w.put(b, n, gain); });

@@ -129,6 +129,10 @@ struct HarmonyFx {
     // параметры
     bool on = false, vl = true, borrow = false;
     int root = 5, scale = 1, ext = 0, voicing = 0, mode = 0, arpDir = 0, rate = 1, strumMs = 40, arpOct = 1, randSpan = 12; float gate = 0.8f, randChance = 0.f, velHuman = 0.f;
+    bool stepOn = false; int stepLen = 16, stepCur = -1;
+    uint8_t stepGate[16] = {2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2};   // 0 Rest, 1 Staccato, 2 Normal, 3 Tie
+    float stepVel[16] = {1.f, 0.8f, 0.9f, 0.75f, 1.f, 0.8f, 0.9f, 0.75f, 1.f, 0.8f, 0.9f, 0.75f, 1.f, 0.8f, 0.9f, 0.75f};
+    int8_t stepPitch[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     // выход
     static constexpr int NOUT = 128, NEV = 64, NSRC = 12;
     Out out[NOUT]; int nOut = 0;
@@ -140,6 +144,16 @@ struct HarmonyFx {
     int lastN = 0, last[MAXN];   // последний сыгранный аккорд (для детектора в UI)
 
     HarmonyFx() { std::memset(cnt, 0, sizeof cnt); }
+    void applyStepPreset(int id) {
+        stepLen = 16;
+        for (int i = 0; i < 16; i++) { stepGate[i] = 2; stepVel[i] = (i % 4 == 0) ? 1.f : 0.8f; stepPitch[i] = 0; }
+        if (id == 1) { for (int i = 0; i < 16; i++) { stepPitch[i] = (i % 4 == 2) ? 12 : (i % 8 == 7 ? -12 : 0); stepVel[i] = (i % 2 == 0) ? 0.95f : 0.7f; } }
+        else if (id == 2) { static const uint8_t eu[16] = {2,0,0,2,0,0,2,0,0,2,0,0,2,0,0,0}; for (int i = 0; i < 16; i++) stepGate[i] = eu[i]; }
+        else if (id == 3) { static const uint8_t g[16] = {3,1,0,2,3,0,1,2,3,1,0,2,1,1,3,0}; static const int8_t pt[16] = {0,0,0,12,0,0,-12,0,0,7,0,12,0,-12,0,0};
+            for (int i = 0; i < 16; i++) { stepGate[i] = g[i]; stepPitch[i] = pt[i]; stepVel[i] = g[i] == 3 ? 1.f : 0.78f; } }
+        else if (id == 4) { static const uint8_t tr[16] = {2,0,2,2,0,2,2,0,2,0,2,2,0,2,1,1}; for (int i = 0; i < 16; i++) stepGate[i] = tr[i]; }
+        else if (id == 5) { for (int i = 0; i < 16; i++) { stepPitch[i] = (i & 1) ? 12 : 0; stepGate[i] = (i % 4 == 3) ? 1 : 2; } }
+    }
     void emit(bool o, int p, float v) { if (nOut < NOUT) { out[nOut].on = o; out[nOut].p = (uint8_t)p; out[nOut].v = v; nOut++; } }
     void emitOn(int p, float v) { if (cnt[p]++ == 0) emit(true, p, v); else { emit(false, p, 0); emit(true, p, v); } }   // повтор той же высоты: переигрываем ноту
     void emitOff(int p) { if (cnt[p] > 0 && --cnt[p] == 0) emit(false, p, 0); }
@@ -171,19 +185,32 @@ struct HarmonyFx {
             case A_RANDOM: rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; k = (int)(rng % (uint32_t)n); break;
             default: k = arpIdx % n; break;
         }
+        const int st = arpIdx % std::max(1, std::min(16, stepLen));
+        stepCur = st;
         int octShift = (arpOct > 1) ? ((arpIdx / std::max(1, n)) % arpOct) * 12 : 0;
         arpIdx++;
-        int p = std::max(0, std::min(127, S.ch[k] + octShift));
+        if (stepOn && stepGate[st] == 0) return;
+        int stPitch = stepOn ? (int)stepPitch[st] : 0;
+        float stVel = stepOn ? stepVel[st] : 1.f;
+        float stGate = !stepOn ? 1.f : (stepGate[st] == 1 ? 0.5f : (stepGate[st] == 3 ? 1.65f : 1.f));
+        int p = std::max(0, std::min(127, S.ch[k] + octShift + stPitch));
         if (randChance > 0.001f) { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; if ((rng & 1023u) / 1023.f < randChance) { rng ^= rng << 13; rng ^= rng >> 17; int delta = ((int)(rng % (uint32_t)(randSpan * 2 + 1)) - randSpan); p = std::max(0, std::min(127, p + delta)); } }
-        float vv = S.vel;
+        float vv = std::max(0.05f, std::min(1.f, S.vel * stVel));
         if (velHuman > 0.001f) { rng ^= rng << 13; rng ^= rng >> 17; float j = ((rng & 1023u) / 511.5f - 1.f) * velHuman * 0.5f; vv = std::max(0.05f, std::min(1.f, vv + j)); }
         emitOn(p, vv); sndAdd(S, p);
-        schedule(at + std::max(0.05, (double)gate) * stepBeats(), p, 1, s, 0);
+        schedule(at + std::max(0.05, (double)gate * stGate) * stepBeats(), p, 1, s, 0);
     }
     void firePulse(int s, double at) {
         Src& S = src[s];
         for (int i = S.ns - 1; i >= 0; i--) { emitOff(S.snd[i]); S.ns--; }
-        for (int i = 0; i < S.n; i++) { emitOn(S.ch[i], S.vel); sndAdd(S, S.ch[i]); schedule(at + std::max(0.05, (double)gate) * stepBeats(), S.ch[i], 1, s, 0); }
+        const int st = arpIdx % std::max(1, std::min(16, stepLen));
+        stepCur = st; arpIdx++;
+        if (stepOn && stepGate[st] == 0) return;
+        int stPitch = stepOn ? (int)stepPitch[st] : 0;
+        float stVel = stepOn ? stepVel[st] : 1.f;
+        float stGate = !stepOn ? 1.f : (stepGate[st] == 1 ? 0.5f : (stepGate[st] == 3 ? 1.65f : 1.f));
+        float vv = std::max(0.05f, std::min(1.f, S.vel * stVel));
+        for (int i = 0; i < S.n; i++) { int p = std::max(0, std::min(127, S.ch[i] + stPitch)); emitOn(p, vv); sndAdd(S, p); schedule(at + std::max(0.05, (double)gate * stGate) * stepBeats(), p, 1, s, 0); }
     }
     /** Запуск аккорда из готового набора нот. */
     void start(int id, const int* chord, int n, float vel) {

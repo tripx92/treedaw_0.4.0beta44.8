@@ -424,6 +424,13 @@ JF(jint, exportToFd2)(JNIEnv*, jobject, jint fd, jint source, jint srcTrack, jin
     RenderJob j = makeJob(source, srcTrack, startScene, beats, tail, pre, ign, bits, dither, norm); j.sampleRate = sampleRate == 44100 ? 44100 : 48000;
     int r = gEngine->renderToFd(j, fd); mdaw::plat::fileClose(fd); return r;
 }
+JF(jint, exportToFd3)(JNIEnv*, jobject, jint fd, jint source, jint srcTrack, jint startScene, jdouble beats, jdouble tail, jboolean pre, jboolean ign, jint bits, jboolean dither, jint normMode, jfloat targetLufs, jboolean incMasterFx, jint sampleRate) {
+    if (!gEngine) { mdaw::plat::fileClose(fd); return -1; }
+    RenderJob j = makeJob(source, srcTrack, startScene, beats, tail, pre, ign, bits, dither, normMode > 0);
+    j.normMode = normMode; j.targetLufs = targetLufs; j.incMasterFx = incMasterFx;
+    j.sampleRate = sampleRate == 44100 ? 44100 : 48000;
+    int r = gEngine->renderToFd(j, fd); mdaw::plat::fileClose(fd); return r;
+}
 JF(jint, bounce)(JNIEnv*, jobject, jint source, jint srcTrack, jint startScene, jdouble beats, jdouble tail, jboolean pre, jint dstTrack, jint dstSlot) {
     if (!gEngine) return -1;
     return gEngine->bounceToClip(makeJob(source, srcTrack, startScene, beats, tail, pre, true, 24, false, false), dstTrack, dstSlot);
@@ -815,6 +822,22 @@ JF(jint, harmLast)(JNIEnv* env, jobject, jint trk, jintArray out) {
     if (!gEngine) return 0; jint* o = env->GetIntArrayElements(out, nullptr); int tmp[mdaw::hm::MAXN];
     const int n = gEngine->harmLast(trk, tmp, std::min((int)mdaw::hm::MAXN, (int)env->GetArrayLength(out))); for (int i = 0; i < n; i++) o[i] = tmp[i];
     env->ReleaseIntArrayElements(out, o, 0); return n;
+}
+
+JF(jint, harmStepGet)(JNIEnv* env, jobject, jint trk, jfloatArray out64) {
+    if (!gEngine || !out64 || env->GetArrayLength(out64) < 51) return 0;
+    float tmp[64] = {}; int n = gEngine->harmStepGet(trk, tmp);
+    jfloat* o = env->GetFloatArrayElements(out64, nullptr);
+    for (int i = 0; i < n; i++) o[i] = tmp[i];
+    env->ReleaseFloatArrayElements(out64, o, 0); return n;
+}
+
+JF(jint, modStepGet)(JNIEnv* env, jobject, jint trk, jint slot, jfloatArray out20) {
+    if (!gEngine || !out20 || env->GetArrayLength(out20) < 18) return 0;
+    float tmp[20] = {}; int n = gEngine->modStepGet(trk, slot, tmp);
+    jfloat* o = env->GetFloatArrayElements(out20, nullptr);
+    for (int i = 0; i < n; i++) o[i] = tmp[i];
+    env->ReleaseFloatArrayElements(out20, o, 0); return n;
 }
 
 JF(jboolean, gravScope)(JNIEnv* env, jobject, jint trk, jint fxSlot, jfloatArray out8) {
