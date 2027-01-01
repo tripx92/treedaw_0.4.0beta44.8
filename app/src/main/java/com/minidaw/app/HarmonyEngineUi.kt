@@ -337,7 +337,7 @@ private fun ArpStepMatrix(ui: UiState, t: TrackUi) {
                     }, contentAlignment = Alignment.BottomCenter) {
                         Box(Modifier.fillMaxWidth().fillMaxHeight(vel).background(if (!active || g == 0) Pal.dim.copy(alpha = 0.3f) else Pal.orange))
                     }
-                    Box(Modifier.fillMaxWidth().height(15.dp).background(if (pit != 0) Pal.purple.copy(alpha = 0.55f) else Pal.panel, RoundedCornerShape(1.dp)).clickable {
+                    Box(Modifier.fillMaxWidth().height(15.dp).background(if (pit != 0) Color(0xFFA855F7).copy(alpha = 0.55f) else Pal.panel, RoundedCornerShape(1.dp)).clickable {
                         val idx = pVals.indexOfFirst { it >= pit }.let { if (it < 0) 3 else (it + 1) % pVals.size }
                         setH(64 + i, pVals[idx].toFloat())
                     }, contentAlignment = Alignment.Center) {

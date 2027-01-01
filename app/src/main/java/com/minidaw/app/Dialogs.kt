@@ -146,8 +146,8 @@ private fun ExportDialog(ui: UiState, arrangement: Boolean) {
         }
         if (source == 2) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             LiveChip("Tracks", incTracks, Modifier.weight(1f), accent = Pal.blue) { incTracks = !incTracks }
-            LiveChip("Groups", incGroups, Modifier.weight(1f), accent = Pal.purple) { incGroups = !incGroups }
-            LiveChip("Returns", incReturns, Modifier.weight(1f), accent = Pal.cyan) { incReturns = !incReturns }
+            LiveChip("Groups", incGroups, Modifier.weight(1f), accent = Color(0xFFA855F7)) { incGroups = !incGroups }
+            LiveChip("Returns", incReturns, Modifier.weight(1f), accent = Pal.retA) { incReturns = !incReturns }
             LiveChip("+ Master", incMasterStem, Modifier.weight(1f), accent = Pal.green) { incMasterStem = !incMasterStem }
         }
         if (source > 0) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -199,8 +199,8 @@ private fun StemsDialog(ui: UiState) {
         Text("${tracks.size} track(s), ${groups.size} group(s)" + if (incReturns) ", 2 return bus(es)" else "", fontSize = 11.sp, color = Pal.text)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { for (b in intArrayOf(16, 24, 32)) LiveChip(if (b == 32) "32f" else "$b-bit", bits == b, Modifier.weight(1f)) { bits = b } }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            LiveChip("Groups", incGroups, Modifier.weight(1f), accent = Pal.purple) { incGroups = !incGroups }
-            LiveChip("Returns", incReturns, Modifier.weight(1f), accent = Pal.cyan) { incReturns = !incReturns }
+            LiveChip("Groups", incGroups, Modifier.weight(1f), accent = Color(0xFFA855F7)) { incGroups = !incGroups }
+            LiveChip("Returns", incReturns, Modifier.weight(1f), accent = Pal.retA) { incReturns = !incReturns }
             LiveChip("Master FX", incMasterFx, Modifier.weight(1.2f), accent = Pal.orange) { incMasterFx = !incMasterFx }
             LiveChip(normLabels[normIdx], normIdx > 0, Modifier.weight(1.2f), accent = Pal.green) { normIdx = (normIdx + 1) % normLabels.size }
         }
