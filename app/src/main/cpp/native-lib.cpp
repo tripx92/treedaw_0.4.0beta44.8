@@ -653,7 +653,7 @@ JF(jboolean, metersCapture)(JNIEnv*, jobject, jint seconds, jint sr) {
 JF(void, audioFeatures)(JNIEnv* env, jobject, jfloatArray pcm, jint frames, jint channels, jint rate, jfloatArray out16) {
     if (!pcm || !out16 || env->GetArrayLength(out16) < 16) return;
     FA p(env, pcm); float tmp[16] = {};
-    mdaw::meters::audioFeatures(p.p, std::min(frames, p.n / std::max(1, (int)channels)), channels, rate, tmp);
+    mdaw::meters::audioFeatures(p.p, std::min((int)frames, (int)env->GetArrayLength(pcm) / std::max(1, (int)channels)), channels, rate, tmp);
     jfloat* o = env->GetFloatArrayElements(out16, nullptr); for (int i = 0; i < 16; i++) o[i] = tmp[i]; env->ReleaseFloatArrayElements(out16, o, 0);
 }
 JF(jfloat, audioSimilarity)(JNIEnv* env, jobject, jfloatArray a, jfloatArray b) {
