@@ -399,6 +399,7 @@ private fun CompGraph(ui: UiState, t: TrackUi, slot: Int, p: FloatArray, isComp:
     val cMode = if (isComp) t.cfg[fxExtIdx(slot, 6)].toInt().coerceIn(0, 2) else 0
     val subMode = if (isComp) t.cfg[fxExtIdx(slot, 7)].toInt().coerceIn(0, 2) else 0
     val kneeDb = if (isComp && cMode == 0 && t.cfg[fxExtIdx(slot, 2)] < 1f) t.cfg[fxExtIdx(slot, 4)] * 18f else 6f
+    val pWave = remember(slot) { Path() }; val pFill = remember(slot) { Path() }; val pLine = remember(slot) { Path() }
     Canvas(Modifier.fillMaxWidth().height(LocalDispHeight.current.coerceAtLeast(88.dp)).background(Pal.bg, RoundedCornerShape(2.dp)).pointerInput(slot, cMode) {
         val tw = (size.width - 16.dp.toPx()) * 0.4f
         fun set(o: Offset) {
@@ -417,9 +418,9 @@ private fun CompGraph(ui: UiState, t: TrackUi, slot: Int, p: FloatArray, isComp:
             // Kilohearts Compactor: серая осциллограмма сайдчейна + ярко-синяя плавная огибающая Attack/Hold/Release
             val n = 64
             for (k in 1..3) drawLine(Pal.panel2.copy(alpha = 0.5f), Offset(0f, h * k / 4f), Offset(full, h * k / 4f), 1f)
-            val waveFill = Path(); waveFill.moveTo(0f, h)
-            val envFill = Path(); envFill.moveTo(0f, 0f)
-            val envLine = Path()
+            pWave.rewind(); val waveFill = pWave; waveFill.moveTo(0f, h)
+            pFill.rewind(); val envFill = pFill; envFill.moveTo(0f, 0f)
+            pLine.rewind(); val envLine = pLine
             for (i in 0 until n) {
                 val x = full * i / (n - 1f)
                 val sc = extBuf[100 + i].coerceIn(0f, 1f)
@@ -446,8 +447,8 @@ private fun CompGraph(ui: UiState, t: TrackUi, slot: Int, p: FloatArray, isComp:
                 val cut = (extBuf[228 + i] / 28f).coerceIn(0f, 1f)
                 Offset(x, topY + (h - topY - 4f) * cut)
             }
-            val eqFill = Path(); eqFill.moveTo(0f, topY); eqFill.lineTo(pts[0].x, pts[0].y)
-            val eqLine = Path(); eqLine.moveTo(pts[0].x, pts[0].y)
+            pFill.rewind(); val eqFill = pFill; eqFill.moveTo(0f, topY); eqFill.lineTo(pts[0].x, pts[0].y)
+            pLine.rewind(); val eqLine = pLine; eqLine.moveTo(pts[0].x, pts[0].y)
             for (i in 0 until nb - 1) {
                 val mx = (pts[i].x + pts[i + 1].x) * 0.5f; val my = (pts[i].y + pts[i + 1].y) * 0.5f
                 eqFill.quadraticBezierTo(pts[i].x, pts[i].y, mx, my)
@@ -527,12 +528,14 @@ private fun OttPanel(ui: UiState, t: TrackUi, slot: Int) {
 
 /** Внешний сайдчейн компрессора (ext-параметры FX): источник, Pre/Post, фильтр детектора, Listen, режим детектора. */
 @Composable
-private fun SidechainPanel(ui: UiState, t: TrackUi, slot: Int) {
-    val x = FloatArray(8) { t.cfg[fxExtIdx(slot, it)] }
+private fun SidechainPanel(ui: UiState, t: TrackUi, slot: Int, baseExt: Int = 0, fullComp: Boolean = true) {
+    val extBuf = remember(t.id, slot, baseExt) { FloatArray(104) }
+    if (baseExt > 0) { ui.tick; Native.fxExt(t.id, slot, extBuf) }
+    val x = FloatArray(8) { if (baseExt == 0) t.cfg[fxExtIdx(slot, it)] else extBuf[baseExt + it] }
     val others = ui.tracks.filter { it.id != t.id }
     val srcIdx = if (x[0] < 1f) 0 else others.indexOfFirst { it.id == x[0].toInt() - 1 } + 1
     val names = listOf(L("Выкл (внутренний)", "Off (internal)")) + others.map { it.name }
-    val set = { i: Int, v: Float -> ui.setFxExt(t, slot, i, v) }
+    val set = { i: Int, v: Float -> ui.setFxExt(t, slot, baseExt + i, v) }
     val fHz = 20f * 500f.pow(x[3].coerceIn(0f, 1f)); val q = 0.5f + x[4].coerceIn(0f, 1f) * 7.5f
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -540,27 +543,33 @@ private fun SidechainPanel(ui: UiState, t: TrackUi, slot: Int) {
             Chooser(names, srcIdx, { i -> set(0, if (i == 0) 0f else (others[i - 1].id + 1).toFloat()) }, Modifier.weight(1f))
             if (srcIdx > 0) Btn(if (x[1] > 0.5f) "Post" else "Pre", x[1] > 0.5f, Modifier.width(44.dp).height(26.dp), Pal.green) { set(1, if (x[1] > 0.5f) 0f else 1f) }
         }
-        val cMode = x[6].toInt().coerceIn(0, 2)
-        Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
-            Btn("Compressor", cMode == 0, Modifier.weight(1f).height(24.dp), Pal.yellow) { set(6, 0f) }
-            Btn("Compactor", cMode == 1, Modifier.weight(1f).height(24.dp), Pal.blue) { set(6, 1f) }
-            Btn("Trackspacer", cMode == 2, Modifier.weight(1f).height(24.dp), Pal.blue) { set(6, 2f) }
+        val cMode = if (fullComp) x[6].toInt().coerceIn(0, 2) else 0
+        if (fullComp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Btn("Compressor", cMode == 0, Modifier.weight(1f).height(24.dp), Pal.yellow) { set(6, 0f) }
+                Btn("Compactor", cMode == 1, Modifier.weight(1f).height(24.dp), Pal.blue) { set(6, 1f) }
+                Btn("Trackspacer", cMode == 2, Modifier.weight(1f).height(24.dp), Pal.blue) { set(6, 2f) }
+            }
         }
         val sub = x[7].toInt().coerceIn(0, 2)
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
             Chooser(listOf("SC Off", "LP", "BP", "HP"), x[2].toInt().coerceIn(0, 3), { set(2, it.toFloat()) }, Modifier.width(68.dp))
-            if (cMode == 0) {
-                Chooser(listOf("Peak", "RMS", "Expand"), sub, { set(7, it.toFloat()) }, Modifier.weight(1f))
-            } else if (cMode == 1) {
-                Btn("PEAK", sub == 0, Modifier.weight(1f).height(24.dp), Pal.blue) { set(7, 0f) }
-                Btn("ISP", sub == 1, Modifier.weight(1f).height(24.dp), Pal.blue) { set(7, 1f) }
-                Btn("RMS", sub == 2, Modifier.weight(1f).height(24.dp), Pal.blue) { set(7, 2f) }
+            if (fullComp) {
+                if (cMode == 0) {
+                    Chooser(listOf("Peak", "RMS", "Expand"), sub, { set(7, it.toFloat()) }, Modifier.weight(1f))
+                } else if (cMode == 1) {
+                    Btn("PEAK", sub == 0, Modifier.weight(1f).height(24.dp), Pal.blue) { set(7, 0f) }
+                    Btn("ISP", sub == 1, Modifier.weight(1f).height(24.dp), Pal.blue) { set(7, 1f) }
+                    Btn("RMS", sub == 2, Modifier.weight(1f).height(24.dp), Pal.blue) { set(7, 2f) }
+                } else {
+                    Btn("FREEZE", sub == 1, Modifier.weight(1f).height(24.dp), Pal.blue) { set(7, if (sub == 1) 0f else 1f) }
+                }
             } else {
-                Btn("FREEZE", sub == 1, Modifier.weight(1f).height(24.dp), Pal.blue) { set(7, if (sub == 1) 0f else 1f) }
+                Spacer(Modifier.weight(1f))
             }
             Btn("Listen 🎧", x[5] > 0.5f, Modifier.width(74.dp).height(24.dp), Pal.orange) { set(5, if (x[5] > 0.5f) 0f else 1f) }
         }
-        if (cMode == 0 && x[2] < 1f) Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (fullComp && cMode == 0 && x[2] < 1f) Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
             Knob("Knee", x[4], String.format(java.util.Locale.US, "%.1f dB", x[4] * 18f), Pal.yellow, { set(4, it) }, default = 0.33f, edit = NumEdit(x[4] * 18f, 0f, 18f, "dB", 1, 1f, 0.5f) { v -> set(4, (v / 18f).coerceIn(0f, 1f)) })
         }
         if (x[2] >= 1f) Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -609,11 +618,11 @@ private fun FxExpandedDialog(ui: UiState, t: TrackUi, slot: Int, onClose: () -> 
             0 -> FilterGraph(ui, t, slot, p)
             2 -> EqGraph(ui, t, slot, p)
             1 -> { CompGraph(ui, t, slot, p, true); SidechainPanel(ui, t, slot) }
-            11 -> CompGraph(ui, t, slot, p, false)
+            11 -> { CompGraph(ui, t, slot, p, false); SidechainPanel(ui, t, slot, 0, false) }
             8 -> DelayGraph(p)
             9 -> ReverbGraph(p)
             17 -> OttPanel(ui, t, slot)
-            18 -> MultiFxPanel(ui, t, slot)
+            18 -> { MultiFxPanel(ui, t, slot); SidechainPanel(ui, t, slot, 93, false) }
             19 -> DisperserPanel(ui, t, slot, p)
             20 -> MorphRackPanel(ui, t, slot, p)
             21 -> BeatRepeatPanel(ui, t, slot, p)
@@ -690,7 +699,7 @@ private fun FxCard(
     }) {
         if (type < 0) { Text(L("Пустой слот: выберите эффект", "Empty slot: pick an effect"), color = Pal.dim, fontSize = 10.sp); return@DeviceCard }
         when (type) { 0 -> FilterGraph(ui, t, slot, p); 2 -> EqGraph(ui, t, slot, p); 1 -> CompGraph(ui, t, slot, p, true); 11 -> CompGraph(ui, t, slot, p, false); 8 -> DelayGraph(p); 9 -> ReverbGraph(p) }
-        if (type == 1) SidechainPanel(ui, t, slot)
+        if (type == 1) SidechainPanel(ui, t, slot) else if (type == 11) SidechainPanel(ui, t, slot, 0, false) else if (type == 18) SidechainPanel(ui, t, slot, 93, false)
         if (type == 17) OttPanel(ui, t, slot)
         if (type == 18) MultiFxPanel(ui, t, slot)
         if (type == 19) DisperserPanel(ui, t, slot, p)
@@ -1465,7 +1474,7 @@ private object MacroCurves {
 private fun ModCard(ui: UiState, t: TrackUi, slot: Int) {
     val c = t.cfg; val b = 80 + slot * 13; val type = c[b].toInt(); val col = MOD_COLORS[slot]; val binding = ui.modBind == slot
     val cur by rememberUpdatedState(ui); val tt by rememberUpdatedState(t)
-    Column(Modifier.width(184.dp).background(Pal.panel, RoundedCornerShape(3.dp)).border(1.dp, if (binding) col else Pal.line, RoundedCornerShape(3.dp)).padding(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+    Column(Modifier.width(if (type == 2) 268.dp else 184.dp).background(Pal.panel, RoundedCornerShape(3.dp)).border(1.dp, if (binding) col else Pal.line, RoundedCornerShape(3.dp)).padding(5.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             if (type == 4) androidx.compose.foundation.text.BasicTextField(t.macroNames[slot], { t.macroNames[slot] = it.take(12) }, singleLine = true,
                 textStyle = androidx.compose.ui.text.TextStyle(color = col, fontSize = 10.sp), cursorBrush = androidx.compose.ui.graphics.SolidColor(col), modifier = Modifier.width(56.dp))
@@ -1522,12 +1531,59 @@ private fun ModCard(ui: UiState, t: TrackUi, slot: Int) {
             Chooser(Names.lfoShape, c[b + 2].toInt(), { ui.setMod(t, slot, 2, it.toFloat()) }, Modifier.weight(1f))
             Btn("Sync", c[b + 3] > 0.5f, Modifier.width(48.dp).height(26.dp), Pal.green) { ui.setMod(t, slot, 3, if (c[b + 3] > 0.5f) 0f else 1f) }
         }
-        if (type == 2) Canvas(Modifier.fillMaxWidth().height(48.dp).background(Pal.bg, RoundedCornerShape(2.dp)).pointerInput(slot) {
-            fun set(o: Offset) { val k = (o.x / size.width * 8f).toInt().coerceIn(0, 7); cur.setMod(tt, slot, 10 + k, (1f - o.y / size.height).coerceIn(0f, 1f)) }
-            detectDragGestures(onDragStart = { set(it) }) { ch, _ -> ch.consume(); set(ch.position) }
-        }) {
-            val w = size.width; val h = size.height; val bw = w / 8f
-            for (k in 0 until 8) { val v = c[b + 5 + k].coerceIn(0.02f, 1f); drawRect(col, Offset(k * bw + 1.5f, h * (1f - v)), Size(bw - 3f, h * v)) }
+        if (type == 2) {
+            val stBuf = remember(t.id, slot) { FloatArray(20) }
+            var stRev by remember(t.id, slot) { mutableIntStateOf(0) }
+            LaunchedEffect(t.id, slot) { while (true) { Native.modStepGet(t.id, slot, stBuf); stRev++; delay(60) } }
+            stRev
+            val sc = stBuf[16].toInt().let { if (it in 1..16) it else 16 }
+            val smMode = stBuf[17].toInt().coerceIn(0, 3)
+            val rate = c[b + 1]
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalAlignment = Alignment.CenterVertically) {
+                Chooser(Names.div, min(7, (rate * 8f).toInt()), { ui.setMod(t, slot, 1, (it + 0.5f) / 8f) }, Modifier.width(54.dp))
+                Btn(if (sc == 8) "8 st" else "16 st", sc == 16, Modifier.width(42.dp).height(24.dp), Pal.green) {
+                    val ns = if (sc == 16) 8 else 16; ui.setMod(t, slot, 5, ns.toFloat()); stBuf[16] = ns.toFloat(); stRev++
+                }
+                Chooser(listOf("Step", "Lin", "Smth", "Dec"), smMode, {
+                    ui.setMod(t, slot, 6, it.toFloat()); stBuf[17] = it.toFloat(); stRev++
+                }, Modifier.width(58.dp))
+                Chooser(listOf("Pst", "Up", "Dn", "Tri", "Pls", "Rnd"), 0, { pid ->
+                    if (pid > 0) {
+                        for (k in 0 until 16) {
+                            val v = when (pid) {
+                                1 -> k / 15f; 2 -> 1f - k / 15f; 3 -> 1f - abs(k / 7.5f - 1f)
+                                4 -> if (k % 2 == 0) 1f else 0f; else -> ((k * 73 + 29) % 17) / 16f
+                            }
+                            ui.setMod(t, slot, 10 + k, v); stBuf[k] = v
+                        }
+                        stRev++
+                    }
+                }, Modifier.weight(1f))
+            }
+            Canvas(Modifier.fillMaxWidth().height(54.dp).background(Pal.bg, RoundedCornerShape(2.dp)).pointerInput(slot, sc) {
+                fun set(o: Offset) {
+                    val k = (o.x / size.width * sc).toInt().coerceIn(0, sc - 1)
+                    val v = (1f - o.y / size.height).coerceIn(0f, 1f)
+                    cur.setMod(tt, slot, 10 + k, v); stBuf[k] = v; stRev++
+                }
+                detectDragGestures(onDragStart = { set(it) }) { ch, _ -> ch.consume(); set(ch.position) }
+            }) {
+                val w = size.width; val h = size.height; val bw = w / sc.toFloat()
+                for (k in 0 until sc) {
+                    val v = stBuf[k].coerceIn(0.02f, 1f)
+                    drawRect(col.copy(alpha = 0.45f), Offset(k * bw + 1f, h * (1f - v)), Size(max(1f, bw - 2f), h * v))
+                }
+                val path = Path(); val samples = sc * 8
+                for (i in 0..samples) {
+                    val pos = (i / samples.toFloat()) * sc
+                    val idx = pos.toInt().coerceAtMost(sc - 1); val nxt = (idx + 1) % sc; val fr = pos - idx
+                    val a = stBuf[idx]; val b2 = stBuf[nxt]
+                    val yv = when (smMode) { 1 -> a + (b2 - a) * fr; 2 -> a + (b2 - a) * (fr * fr * (3f - 2f * fr)); 3 -> a * exp(-3.5f * fr); else -> a }
+                    val xx = (i / samples.toFloat()) * w; val yy = h * (1f - yv.coerceIn(0f, 1f))
+                    if (i == 0) path.moveTo(xx, yy) else path.lineTo(xx, yy)
+                }
+                drawPath(path, Color.White.copy(alpha = 0.9f), style = Stroke(1.5f.dp.toPx()))
+            }
         }
         if (type != 0) Canvas(Modifier.fillMaxWidth().height(6.dp).background(Pal.bg)) {
             ui.tick

@@ -38,7 +38,7 @@ internal object Pq {
     const val BANDS = 16; const val PER = 10; const val BASE = 16; const val STATE_N = BASE + BANDS * PER
     const val NPTS = 160
     const val T_DYN = 200; const val T_PRE = 256; const val T_POST = T_PRE + NPTS; const val T_RESP = T_POST + NPTS; const val T_BAND = T_RESP + NPTS; const val T_END = T_BAND + BANDS * NPTS
-    const val G_ANALYZER = 0; const val G_SCALE = 1; const val G_SOLO = 2
+    const val G_ANALYZER = 0; const val G_SCALE = 1; const val G_SOLO = 2; const val G_SCSRC = 3; const val G_SCPP = 4; const val G_SCLISTEN = 5
     const val USED = 0; const val ON = 1; const val TYPE = 2; const val FREQ = 3; const val GAIN = 4; const val Q = 5; const val SLOPE = 6; const val STEREO = 7; const val DYNR = 8; const val DYNT = 9
     const val BELL = 0; const val LOWSHELF = 1; const val HIGHSHELF = 2; const val LOWCUT = 3; const val HIGHCUT = 4; const val NOTCH = 5; const val BANDPASS = 6; const val TILT = 7
     val TYPES = listOf("Bell", "Low Shelf", "High Shelf", "Low Cut", "High Cut", "Notch", "Band Pass", "Tilt")
@@ -63,7 +63,7 @@ private fun noteText(f: Float): String { val m = midiOf(f); return NOTE_NAMES[((
 
 /** Зеркало состояния эффекта в UI. Источник правды - движок: после паузы в правках значения перечитываются (загрузка сессии, два окна). */
 private class PqModel(val ui: UiState, val t: TrackUi, val slot: Int) {
-    val v = FloatArray(Pq.STATE_N)
+    val v = FloatArray(Pq.T_PRE)
     val tele = FloatArray(Pq.T_END)
     val pre = FloatArray(Pq.NPTS) { -120f }; val post = FloatArray(Pq.NPTS) { -120f }
     var rev by mutableIntStateOf(0)
@@ -75,7 +75,7 @@ private class PqModel(val ui: UiState, val t: TrackUi, val slot: Int) {
         if (!Native.fxExt(t.id, slot, tele)) return
         if (System.currentTimeMillis() - lastEdit > 300L) {
             var diff = false
-            for (i in 0 until Pq.STATE_N) if (v[i] != tele[i]) { v[i] = tele[i]; diff = true }
+            for (i in 0 until Pq.T_PRE) if (i !in Pq.T_DYN until (Pq.T_DYN + Pq.BANDS) && v[i] != tele[i]) { v[i] = tele[i]; diff = true }
             if (diff) rev++
         }
         for (i in 0 until Pq.NPTS) { pre[i] = max(tele[Pq.T_PRE + i], pre[i] - 2.5f); post[i] = max(tele[Pq.T_POST + i], post[i] - 2.5f) }
@@ -188,7 +188,7 @@ private fun OutputMix(ui: UiState, t: TrackUi, slot: Int, knob: androidx.compose
 internal fun EqProPanel(ui: UiState, t: TrackUi, slot: Int) {
     val m = rememberPqModel(ui, t, slot)
     // Solo не должно оставаться включённым после закрытия окна
-    DisposableEffect(m) { onDispose { if (m.v[Pq.G_SOLO] != 0f && t.cfg[fxTypeIdx(slot)].toInt() == PRO_EQ_TYPE) ui.setFxExt(t, slot, Pq.G_SOLO, 0f) } }
+    DisposableEffect(m) { onDispose { if (t.cfg[fxTypeIdx(slot)].toInt() == PRO_EQ_TYPE) { if (m.v[Pq.G_SOLO] != 0f) ui.setFxExt(t, slot, Pq.G_SOLO, 0f); if (m.v[Pq.G_SCLISTEN] != 0f) ui.setFxExt(t, slot, Pq.G_SCLISTEN, 0f) } } }
     var hoverX by remember { mutableFloatStateOf(-1f) }
     var width by remember { mutableFloatStateOf(1f) }
     val rev = m.rev; val sel = m.sel
@@ -197,11 +197,20 @@ internal fun EqProPanel(ui: UiState, t: TrackUi, slot: Int) {
         Piano(m, if (hoverX >= 0f) n2f((hoverX / width).coerceIn(0f, 1f)) else null)
         BandBar(m, sel, rev)
         val on = t.cfg[fxOnIdx(slot)] > 0.5f
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Chooser(Pq.ANALYZER, m.v[Pq.G_ANALYZER].toInt().coerceIn(0, 2), { m.global(Pq.G_ANALYZER, it.toFloat()) }, Modifier.width(136.dp))
-            Chooser(Pq.SCALES, m.v[Pq.G_SCALE].toInt().coerceIn(0, 2), { m.global(Pq.G_SCALE, it.toFloat()) }, Modifier.width(108.dp))
-            OutputMix(ui, t, slot, 40.dp)
-            Btn("Bypass", !on, Modifier.width(64.dp).height(26.dp), Pal.orange) { ui.bypassFx(t, slot, !on) }
+        val others = ui.tracks.filter { it.id != t.id }
+        val scVal = m.v[Pq.G_SCSRC].toInt()
+        val scIdx = if (scVal < 1) 0 else others.indexOfFirst { it.id == scVal - 1 } + 1
+        val scNames = listOf("SC: Off") + others.map { "SC: ${it.name}" }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Chooser(Pq.ANALYZER, m.v[Pq.G_ANALYZER].toInt().coerceIn(0, 2), { m.global(Pq.G_ANALYZER, it.toFloat()) }, Modifier.width(128.dp))
+            Chooser(Pq.SCALES, m.v[Pq.G_SCALE].toInt().coerceIn(0, 2), { m.global(Pq.G_SCALE, it.toFloat()) }, Modifier.width(102.dp))
+            Chooser(scNames, scIdx, { i -> m.global(Pq.G_SCSRC, if (i == 0) 0f else (others[i - 1].id + 1).toFloat()) }, Modifier.width(108.dp))
+            if (scIdx > 0) {
+                Btn(if (m.v[Pq.G_SCPP] > 0.5f) "Post" else "Pre", m.v[Pq.G_SCPP] > 0.5f, Modifier.width(40.dp).height(26.dp), Pal.green) { m.global(Pq.G_SCPP, if (m.v[Pq.G_SCPP] > 0.5f) 0f else 1f) }
+                Btn("🎧", m.v[Pq.G_SCLISTEN] > 0.5f, Modifier.width(30.dp).height(26.dp), Pal.orange) { m.global(Pq.G_SCLISTEN, if (m.v[Pq.G_SCLISTEN] > 0.5f) 0f else 1f) }
+            }
+            OutputMix(ui, t, slot, 38.dp)
+            Btn("Bypass", !on, Modifier.width(58.dp).height(26.dp), Pal.orange) { ui.bypassFx(t, slot, !on) }
         }
     }
 }
@@ -382,10 +391,19 @@ private fun BandBar(m: PqModel, sel: Int, rev: Int) {
             Knob("Q", (ln(q.coerceAtLeast(0.1f) / 0.1f) / ln(300f)).coerceIn(0f, 1f), String.format(us, "%.2f", q), col, { m.set(sel, Pq.Q, 0.1f * 300f.pow(it)) },
                 edit = NumEdit(q, 0.1f, 30f, "", 2, 0.1f, 0.01f) { x -> m.set(sel, Pq.Q, x) }, knob = knob)
             if (Pq.hasGain(type)) {
+                val da = m.v[176 + sel]; val dl = m.v[216 + sel]; val dsc = m.v[232 + sel] > 0.5f
                 Knob("Dyn Range", (dr + 24f) / 48f, String.format(us, "%+.1f dB", dr), Pal.orange, { x -> val d = x * 48f - 24f; m.set(sel, Pq.DYNR, if (abs(d) < 0.4f) 0f else d) }, default = 0.5f, bipolar = true,
                     edit = NumEdit(dr, -24f, 24f, "dB", 1, 1f, 0.1f) { x -> m.set(sel, Pq.DYNR, x) }, knob = knob)
                 Knob("Dyn Thresh", (dt + 60f) / 60f, String.format(us, "%.1f dB", dt), Pal.orange, { m.set(sel, Pq.DYNT, it * 60f - 60f) }, default = 0.6f,
                     edit = NumEdit(dt, -60f, 0f, "dB", 1, 1f, 0.1f) { x -> m.set(sel, Pq.DYNT, x) }, knob = knob)
+                Knob("Dyn Atk", if (da <= 0.01f) 0f else (ln(da / 0.5f) / ln(400f)).coerceIn(0f, 1f), if (da <= 0.01f) "Auto" else String.format(us, "%.1f ms", da), Pal.orange,
+                    { x -> m.global(176 + sel, if (x < 0.02f) 0f else 0.5f * 400f.pow(x)) }, default = 0f, knob = knob)
+                Knob("Dyn Rel", if (dl <= 0.01f) 0f else (ln(dl / 10f) / ln(150f)).coerceIn(0f, 1f), if (dl <= 0.01f) "Auto" else String.format(us, "%.0f ms", dl), Pal.orange,
+                    { x -> m.global(216 + sel, if (x < 0.02f) 0f else 10f * 150f.pow(x)) }, default = 0f, knob = knob)
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text("Dyn Det", fontSize = 9.sp, color = Pal.dim)
+                    Btn(if (dsc) "Ext SC" else "Internal", dsc, Modifier.width(62.dp).height(26.dp), Pal.green) { m.global(232 + sel, if (dsc) 0f else 1f) }
+                }
             }
         }
     }

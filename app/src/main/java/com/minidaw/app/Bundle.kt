@@ -111,15 +111,32 @@ suspend fun UiState.saveBundle(out: Uri): Boolean = withContext(Dispatchers.IO) 
                             }
                         }
                     }
-                    // 2. Все сэмплы Wavetable / Sampler дорожки
-                    val wtSmp = to.optJSONArray("wtSmp")
-                    if (wtSmp != null) for (j in 0 until wtSmp.length()) {
-                        val so = wtSmp.getJSONObject(j)
-                        val src = so.optString("src")
-                        if (src.isNotEmpty()) {
-                            val entry = packSource(src, srcFileName(src))
-                            if (entry != null) so.put("bundle", entry)
+                    // 2. Все сэмплы Wavetable / Slicer / Sampler дорожки
+                    for (smpKey in arrayOf("wtSmp", "slcSmp")) {
+                        val arrSmp = to.optJSONArray(smpKey) ?: continue
+                        for (j in 0 until arrSmp.length()) {
+                            val so = arrSmp.getJSONObject(j)
+                            val src = so.optString("src")
+                            if (src.isNotEmpty()) {
+                                val entry = packSource(src, srcFileName(src))
+                                if (entry != null) so.put("bundle", entry)
+                            }
                         }
+                    }
+                    val singleSrc = to.optString("sampleSrc")
+                    if (singleSrc.isNotEmpty()) {
+                        val entry = packSource(singleSrc, srcFileName(singleSrc))
+                        if (entry != null) to.put("sampleBundle", entry)
+                    }
+                }
+                // 3. Пользовательские пресеты (GravSynth, GravFX, Genome, Racks, Slicer)
+                val presetsRoot = File(ctx.filesDir, "presets")
+                if (presetsRoot.isDirectory) {
+                    presetsRoot.walkTopDown().filter { it.isFile && it.extension == "json" }.forEach { pf ->
+                        val rel = pf.relativeTo(presetsRoot).invariantSeparatorsPath
+                        zip.putNextEntry(ZipEntry("presets/$rel"))
+                        pf.inputStream().use { it.copyTo(zip) }
+                        zip.closeEntry()
                     }
                 }
                 zip.putNextEntry(ZipEntry("session.json"))
@@ -148,6 +165,11 @@ suspend fun UiState.openBundle(inp: Uri) {
                         else if (name.startsWith("samples/") && !e.isDirectory) {
                             val f = File(dir, File(name).name)
                             f.outputStream().use { zin.copyTo(it) }
+                        } else if (name.startsWith("presets/") && !e.isDirectory) {
+                            val rel = name.removePrefix("presets/").replace("..", "_")
+                            val pf = File(File(ctx.filesDir, "presets"), rel)
+                            pf.parentFile?.mkdirs()
+                            pf.outputStream().use { zin.copyTo(it) }
                         }
                         zin.closeEntry(); e = zin.nextEntry
                     }
@@ -165,13 +187,20 @@ suspend fun UiState.openBundle(inp: Uri) {
                         if (f.isFile) { co.put("src", Uri.fromFile(f).toString()); co.put("fileName", f.name) }
                     }
                 }
-                val wtSmp = to.optJSONArray("wtSmp")
-                if (wtSmp != null) for (j in 0 until wtSmp.length()) {
-                    val so = wtSmp.getJSONObject(j); val b = so.optString("bundle")
-                    if (b.isNotEmpty()) {
-                        val f = File(dir, File(b).name)
-                        if (f.isFile) so.put("src", Uri.fromFile(f).toString())
+                for (smpKey in arrayOf("wtSmp", "slcSmp")) {
+                    val arrSmp = to.optJSONArray(smpKey) ?: continue
+                    for (j in 0 until arrSmp.length()) {
+                        val so = arrSmp.getJSONObject(j); val b = so.optString("bundle")
+                        if (b.isNotEmpty()) {
+                            val f = File(dir, File(b).name)
+                            if (f.isFile) so.put("src", Uri.fromFile(f).toString())
+                        }
                     }
+                }
+                val sb = to.optString("sampleBundle")
+                if (sb.isNotEmpty()) {
+                    val f = File(dir, File(sb).name)
+                    if (f.isFile) to.put("sampleSrc", Uri.fromFile(f).toString())
                 }
             }
             root.toString()

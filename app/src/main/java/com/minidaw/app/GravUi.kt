@@ -26,9 +26,9 @@ private val GRAV_SYNTH_BANKS = listOf(
     "4. Spacetime Plucks & Bells", "5. Relativistic Risers & Drops", "6. Gravitational Percussion"
 )
 private val GRAV_BANK_OFFSETS = intArrayOf(0, 70, 140, 210, 270, 330, 370)
-private val gravSynthPresets = mutableStateMapOf<Int, Int>()
-private val gravSynthAnchors = mutableStateMapOf<Int, Boolean>()
-private val gravFxPresets = mutableStateMapOf<Long, Int>()
+internal val gravSynthPresets = mutableStateMapOf<Int, Int>()
+internal val gravSynthAnchors = mutableStateMapOf<Int, Boolean>()
+internal val gravFxPresets = mutableStateMapOf<Long, Int>()
 private fun cleanF(v: Float, fb: Float): Float = if (v.isFinite()) v else fb
 
 private fun gravParamFmt(i: Int, v: Float): String = when (i) {
@@ -156,6 +156,10 @@ internal fun GravSynthPanel(ui: UiState, t: TrackUi, bindCol: Color?, expanded: 
                 Text("${String.format(java.util.Locale.US, "%03d", presetIdx + 1)} / 370  ·  $presetName", color = Color(0xFFE2E8F0), fontSize = 10.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Btn(">", false, Modifier.size(22.dp), Color(0xFFF97316)) { selectPreset((presetIdx + 1) % 370) }
+            var uRev by remember(t.id) { mutableIntStateOf(0) }
+            val uList = remember(t.id, uRev) { listGravSynthPresets(ui) }
+            Btn("Save", false, Modifier.width(38.dp).height(22.dp), Color(0xFF34D399)) { saveGravSynthPreset(ui, t, "Grav_${presetName}_${uList.size + 1}"); uRev++ }
+            if (uList.isNotEmpty()) Chooser(listOf("User (${uList.size})") + uList, 0, { if (it > 0) loadGravSynthPreset(ui, t, uList[it - 1]) }, Modifier.width(68.dp))
         }
         GravDualDisplay(ui, t.id, -1, t.cfg[25], Modifier.fillMaxWidth().height(if (expanded) 118.dp else 64.dp))
         for (row in 0..1) {
@@ -217,8 +221,12 @@ internal fun GravFxPanel(ui: UiState, t: TrackUi, slot: Int, p: FloatArray, bind
                 Text("${String.format(java.util.Locale.US, "%02d", fxPreset + 1)}/50 · $presetName", color = Color(0xFFE2E8F0), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Btn(">", false, Modifier.size(22.dp), Color(0xFF38BDF8)) { selectFxPreset((fxPreset + 1) % 50) }
+            var uFxRev by remember(t.id, slot) { mutableIntStateOf(0) }
+            val uFxList = remember(t.id, slot, uFxRev) { listGravFxPresets(ui) }
+            Btn("Save", false, Modifier.width(36.dp).height(22.dp), Color(0xFF34D399)) { saveGravFxPreset(ui, t, slot, "GravFX_${presetName}_${uFxList.size + 1}"); uFxRev++ }
+            if (uFxList.isNotEmpty()) Chooser(listOf("User") + uFxList, 0, { if (it > 0) loadGravFxPreset(ui, t, slot, uFxList[it - 1]) }, Modifier.width(56.dp))
             val trig = p[4] >= 0.5f
-            Btn(if (trig) "TRIG" else "LFO", trig, Modifier.width(44.dp).height(22.dp), Color(0xFFF97316)) { ui.setFx(t, slot, 4, if (trig) 0f else 1f) }
+            Btn(if (trig) "TRIG" else "LFO", trig, Modifier.width(42.dp).height(22.dp), Color(0xFFF97316)) { ui.setFx(t, slot, 4, if (trig) 0f else 1f) }
         }
         GravDualDisplay(ui, t.id, slot, p[0], Modifier.fillMaxWidth().height(56.dp))
         for (row in 0..1) {

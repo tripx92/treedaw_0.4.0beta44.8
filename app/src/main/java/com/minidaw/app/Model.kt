@@ -832,7 +832,7 @@ class UiState(val ctx: Context) {
 
     // ---------------- экспорт и bounce
     private fun safe(n: String) = n.replace(Regex("[^A-Za-z0-9._ -]"), "_")
-    suspend fun exportFile(name: String, bits: Int, source: Int, srcTrack: Int, startScene: Int, beats: Double, tail: Double, pre: Boolean, ign: Boolean, dither: Boolean, norm: Boolean, folder: String = "", sampleRate: Int = 48000): Int = withContext(Dispatchers.IO) {
+    suspend fun exportFile(name: String, bits: Int, source: Int, srcTrack: Int, startScene: Int, beats: Double, tail: Double, pre: Boolean, ign: Boolean, dither: Boolean, norm: Boolean, folder: String = "", sampleRate: Int = 48000, normMode: Int = if (norm) 1 else 0, targetLufs: Float = -14f, incMasterFx: Boolean = false): Int = withContext(Dispatchers.IO) {
         val r = ctx.contentResolver
         val cv = ContentValues().apply {
             put(MediaStore.Audio.Media.DISPLAY_NAME, safe(name) + ".wav"); put(MediaStore.Audio.Media.MIME_TYPE, "audio/wav")
@@ -841,7 +841,7 @@ class UiState(val ctx: Context) {
         val uri = r.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cv) ?: return@withContext -1
         val pfd = r.openFileDescriptor(uri, "rw") ?: return@withContext -1
         val fd = pfd.detachFd()
-        val res = Native.exportToFd2(fd, source, srcTrack, startScene, beats, tail, pre, ign, bits, dither, norm, sampleRate)
+        val res = Native.exportToFd3(fd, source, srcTrack, startScene, beats, tail, pre, ign, bits, dither, normMode, targetLufs, incMasterFx, sampleRate)
         if (Build.VERSION.SDK_INT >= 29) { val u = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING, 0) }; r.update(uri, u, null, null) }
         if (res < 0) r.delete(uri, null, null)
         res

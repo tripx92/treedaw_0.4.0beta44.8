@@ -1005,33 +1005,41 @@ private fun PlaceBlock(ui: UiState, t: TrackUi, p: Place, dens: androidx.compose
             }
         }) {
         val alias = a.places.any { it !== p && it.track == p.track && it.scene == p.scene }
-        Canvas(Modifier.fillMaxSize()) {
-            val w = size.width; val h = size.height; val hh = (14f * dens.density).coerceAtMost(h * 0.45f)
-            val bodyH = (h - hh).coerceAtLeast(4f); val midY = hh + bodyH * 0.5f
-            drawRect(Color.Black.copy(alpha = 0.22f), Offset.Zero, Size(w, hh))
-            // Сплошная форма волны Peak + RMS в стиле Ableton Live
-            if (peaks != null && srcBeats > 0.05f) {
-                val cols = (w / (1.25f * dens.density)).toInt().coerceIn(16, 360)
-                val peakPath = Path(); val rmsPath = Path()
-                val topPts = FloatArray(cols + 1); val botPts = FloatArray(cols + 1)
-                val rmsTop = FloatArray(cols + 1); val rmsBot = FloatArray(cols + 1)
+        // Кэшированная геометрия формы волны Peak + RMS в нормализованных координатах (x: 0..1, y: -1..1) — ноль аллокаций при 60 FPS
+        val wavePaths = remember(peaks, srcBeats, p.off, p.len, baseLen, loopOn) {
+            if (peaks == null || srcBeats <= 0.05f) null else {
+                val cols = 192
+                val pp = Path(); val rp = Path()
+                val amps = FloatArray(cols + 1)
                 for (c in 0..cols) {
                     val beatPos = p.off + (c.toFloat() / cols) * p.len
-                    val localB = if (loopOn || MouseMods.ctrl) (beatPos % baseLen) else beatPos
+                    val localB = if (loopOn) (beatPos % baseLen) else beatPos
                     val fBin = ((localB.coerceIn(0f, srcBeats) / srcBeats) * 63f).coerceIn(0f, 63f)
                     val b0 = fBin.toInt().coerceIn(0, 63); val b1 = (b0 + 1).coerceIn(0, 63); val fr = fBin - b0
                     val pkHi = (peaks[b0 * 2 + 1] * (1f - fr) + peaks[b1 * 2 + 1] * fr).coerceIn(0.02f, 1f)
                     val pkLo = (-peaks[b0 * 2] * (1f - fr) - peaks[b1 * 2] * fr).coerceIn(0.02f, 1f)
-                    val amp = maxOf(pkHi, pkLo) * bodyH * 0.46f
-                    topPts[c] = midY - amp; botPts[c] = midY + amp
-                    rmsTop[c] = midY - amp * 0.56f; rmsBot[c] = midY + amp * 0.56f
+                    amps[c] = maxOf(pkHi, pkLo)
                 }
-                peakPath.moveTo(0f, topPts[0]); rmsPath.moveTo(0f, rmsTop[0])
-                for (c in 1..cols) { val x = (c.toFloat() / cols) * w; peakPath.lineTo(x, topPts[c]); rmsPath.lineTo(x, rmsTop[c]) }
-                for (c in cols downTo 0) { val x = (c.toFloat() / cols) * w; peakPath.lineTo(x, botPts[c]); rmsPath.lineTo(x, rmsBot[c]) }
-                peakPath.close(); rmsPath.close()
-                drawPath(peakPath, Color.Black.copy(alpha = 0.34f))
-                drawPath(rmsPath, Color.Black.copy(alpha = 0.42f))
+                pp.moveTo(0f, -amps[0]); rp.moveTo(0f, -amps[0] * 0.56f)
+                for (c in 1..cols) { val nx = c.toFloat() / cols; pp.lineTo(nx, -amps[c]); rp.lineTo(nx, -amps[c] * 0.56f) }
+                for (c in cols downTo 0) { val nx = c.toFloat() / cols; pp.lineTo(nx, amps[c]); rp.lineTo(nx, amps[c] * 0.56f) }
+                pp.close(); rp.close()
+                pp to rp
+            }
+        }
+        val notchPath = remember { Path() }
+        val fadePath = remember { Path() }
+        Canvas(Modifier.fillMaxSize()) {
+            val w = size.width; val h = size.height; val hh = (14f * dens.density).coerceAtMost(h * 0.45f)
+            val bodyH = (h - hh).coerceAtLeast(4f); val midY = hh + bodyH * 0.5f
+            drawRect(Color.Black.copy(alpha = 0.22f), Offset.Zero, Size(w, hh))
+            if (wavePaths != null) {
+                drawContext.canvas.save()
+                drawContext.canvas.translate(0f, midY)
+                drawContext.canvas.scale(w, bodyH * 0.46f)
+                drawPath(wavePaths.first, Color.Black.copy(alpha = 0.34f))
+                drawPath(wavePaths.second, Color.Black.copy(alpha = 0.42f))
+                drawContext.canvas.restore()
                 drawLine(Color.Black.copy(alpha = 0.35f), Offset(0f, midY), Offset(w, midY), 1f)
             }
             // Мини-ноты для MIDI-клипа (0=start, 1=len, 2=pitch, 3=vel) в стиле Ableton Live 11
@@ -1062,8 +1070,10 @@ private fun PlaceBlock(ui: UiState, t: TrackUi, p: Place, dens: androidx.compose
                     val x = (b / p.len) * w
                     drawLine(Color.Black.copy(alpha = 0.45f), Offset(x, hh), Offset(x, h), 1f)
                     // Фирменные треугольные выемки (Loop Notches) сверху и снизу на стыке повторов петли (Ableton Live 11)
-                    drawPath(Path().apply { moveTo(x - nw, hh); lineTo(x + nw, hh); lineTo(x, hh + nh); close() }, Color.Black.copy(alpha = 0.85f))
-                    drawPath(Path().apply { moveTo(x - nw, h); lineTo(x + nw, h); lineTo(x, h - nh); close() }, Color.Black.copy(alpha = 0.85f))
+                    notchPath.rewind(); notchPath.moveTo(x - nw, hh); notchPath.lineTo(x + nw, hh); notchPath.lineTo(x, hh + nh); notchPath.close()
+                    drawPath(notchPath, Color.Black.copy(alpha = 0.85f))
+                    notchPath.rewind(); notchPath.moveTo(x - nw, h); notchPath.lineTo(x + nw, h); notchPath.lineTo(x, h - nh); notchPath.close()
+                    drawPath(notchPath, Color.Black.copy(alpha = 0.85f))
                     b += baseLen
                 }
             }
@@ -1074,14 +1084,14 @@ private fun PlaceBlock(ui: UiState, t: TrackUi, p: Place, dens: androidx.compose
             val fiPx = if (p.fadeIn > 0.01f) ((p.fadeIn / max(0.1f, p.len)) * w).coerceIn(0f, w * 0.5f) else if (p.fade) (12f * dens.density).coerceAtMost(w * 0.25f) else 0f
             val foPx = if (p.fadeOut > 0.01f) ((p.fadeOut / max(0.1f, p.len)) * w).coerceIn(0f, w * 0.5f) else if (p.fade) (12f * dens.density).coerceAtMost(w * 0.25f) else 0f
             if (fiPx > 1f) {
-                val fp = Path().apply { moveTo(0f, hh); lineTo(fiPx, hh); lineTo(0f, h); close() }
-                drawPath(fp, Color.Black.copy(alpha = 0.28f))
+                fadePath.rewind(); fadePath.moveTo(0f, hh); fadePath.lineTo(fiPx, hh); fadePath.lineTo(0f, h); fadePath.close()
+                drawPath(fadePath, Color.Black.copy(alpha = 0.28f))
                 drawLine(Color.White.copy(alpha = 0.9f), Offset(0f, h), Offset(fiPx, hh), 1.7f)
                 if (isXfadeIn) drawLine(Pal.orange.copy(alpha = 0.9f), Offset(0f, hh), Offset(fiPx, h), 1.5f)
             }
             if (foPx > 1f) {
-                val fp = Path().apply { moveTo(w - foPx, hh); lineTo(w, hh); lineTo(w, h); close() }
-                drawPath(fp, Color.Black.copy(alpha = 0.28f))
+                fadePath.rewind(); fadePath.moveTo(w - foPx, hh); fadePath.lineTo(w, hh); fadePath.lineTo(w, h); fadePath.close()
+                drawPath(fadePath, Color.Black.copy(alpha = 0.28f))
                 drawLine(Color.White.copy(alpha = 0.9f), Offset(w - foPx, hh), Offset(w, h), 1.7f)
                 if (isXfadeOut) drawLine(Pal.orange.copy(alpha = 0.9f), Offset(w - foPx, h), Offset(w, hh), 1.5f)
             }

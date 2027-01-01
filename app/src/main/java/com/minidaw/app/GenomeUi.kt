@@ -60,6 +60,10 @@ fun GenomePanel(ui: UiState, t: TrackUi) {
                 Text("SEED #${x[Gn.SEEDID].toInt()} · 24 GENES", color = Color(0xFF38BDF8), fontSize = 8.sp)
             }
             Spacer(Modifier.weight(1f))
+            var uGnRev by remember(t.id) { mutableIntStateOf(0) }
+            val uGnList = remember(t.id, uGnRev) { listGenomePresets(ui) }
+            Btn("Save", false, Modifier.width(40.dp).height(22.dp), Color(0xFF34D399)) { saveGenomePreset(ui, t, "Seed_${x[Gn.SEEDID].toInt()}_${uGnList.size + 1}"); uGnRev++ }
+            if (uGnList.isNotEmpty()) Chooser(listOf("User (${uGnList.size})") + uGnList, 0, { if (it > 0) loadGenomePreset(ui, t, uGnList[it - 1]) }, Modifier.width(68.dp))
             Btn("Audition Seed", false, Modifier.width(84.dp).height(22.dp), Color(0xFF38BDF8)) { audition(-1) }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {

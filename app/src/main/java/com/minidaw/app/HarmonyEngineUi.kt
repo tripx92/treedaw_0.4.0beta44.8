@@ -3,7 +3,10 @@ package com.minidaw.app
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.graphics.Color
+import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
@@ -180,6 +183,7 @@ fun HarmonyEngineCard(ui: UiState, t: TrackUi) {
                 HSlider(randCh, { randCh = it; Native.c(Native.OP_HARM_SET, t.id, 13, 0, it, 0f) }, Modifier.weight(1f).height(14.dp), Pal.orange)
                 Text("Vel", color = Pal.dim, fontSize = 9.sp, modifier = Modifier.width(20.dp))
                 HSlider(velHum, { velHum = it; Native.c(Native.OP_HARM_SET, t.id, 15, 0, it, 0f) }, Modifier.weight(1f).height(14.dp), Pal.green)
+                if (h.mode in 2..3) Btn("Mtx", false, Modifier.width(34.dp).height(20.dp), Pal.blue) { fullPads = true }
             }
         }
         return
@@ -233,6 +237,7 @@ fun HarmonyEngineCard(ui: UiState, t: TrackUi) {
             HSlider((h.gate - 0.05f) / 0.95f, { h.gate = 0.05f + it * 0.95f; ui.hxPushAll(t) }, Modifier.width(220.dp).height(16.dp), Pal.orange)
             Text("${(h.gate * 100).toInt()}%", color = Pal.text, fontSize = 10.sp)
         }
+        if (h.mode >= 2) ArpStepMatrix(ui, t)
         // Конструктор прогрессии: 8 слотов
         Text(L("ПРОГРЕССИЯ", "PROGRESSION"), color = Pal.blue, fontSize = 10.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -298,4 +303,48 @@ fun UiState.captureMidi() {
         else Native.c(Native.OP_LAUNCH, t.id, s, 0)
     }
     message = L(if (overdub) "Дополнено +$n нот → ${t.name}, сцена ${s + 1}" else "Захвачено $n нот → ${t.name}, сцена ${s + 1}", if (overdub) "Overdubbed +$n notes → ${t.name}, scene ${s + 1}" else "Captured $n notes → ${t.name}, scene ${s + 1}")
+}
+
+@Composable
+private fun ArpStepMatrix(ui: UiState, t: TrackUi) {
+    val st = remember(t.id) { FloatArray(64) }
+    var rev by remember(t.id) { mutableIntStateOf(0) }
+    LaunchedEffect(t.id) { while (true) { Native.harmStepGet(t.id, st); rev++; delay(50) } }
+    rev
+    val on = st[48] > 0.5f; val len = st[49].toInt().coerceIn(1, 16); val cur = st[50].toInt()
+    val setH = { id: Int, v: Float -> Native.c(Native.OP_HARM_SET, t.id, id, 0, v); Native.harmStepGet(t.id, st); rev++ }
+    Column(Modifier.fillMaxWidth().background(Pal.bg, RoundedCornerShape(3.dp)).border(1.dp, Pal.line, RoundedCornerShape(3.dp)).padding(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Btn(if (on) "Matrix ON" else "Matrix OFF", on, Modifier.width(74.dp).height(22.dp), Pal.blue) { setH(16, if (on) 0f else 1f) }
+            Chooser(listOf("4 st", "8 st", "12 st", "16 st"), when (len) { 4 -> 0; 8 -> 1; 12 -> 2; else -> 3 }, { setH(17, intArrayOf(4, 8, 12, 16)[it].toFloat()) }, Modifier.width(62.dp))
+            Chooser(listOf("Preset...", "Flat", "Bounce", "Euclid 5/16", "Acid 303", "Trance", "Octave"), 0, { if (it > 0) setH(18, (it - 1).toFloat()) }, Modifier.width(96.dp))
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            val gLbl = arrayOf("—", "·", "■", "═")
+            val pVals = intArrayOf(-12, -7, -5, 0, 5, 7, 12)
+            for (i in 0 until 16) {
+                val active = i < len; val isCur = on && cur == i
+                val g = st[i].toInt().coerceIn(0, 3); val vel = st[16 + i].coerceIn(0.1f, 1f); val pit = st[32 + i].roundToInt()
+                Column(Modifier.weight(1f).background(if (isCur) Pal.orange.copy(alpha = 0.25f) else if (active) Pal.panel2 else Pal.bg, RoundedCornerShape(2.dp)).border(1.dp, if (isCur) Pal.orange else Pal.line, RoundedCornerShape(2.dp)).padding(1.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                    Box(Modifier.fillMaxWidth().height(15.dp).background(if (!active || g == 0) Pal.bg else if (g == 3) Pal.green else Pal.blue, RoundedCornerShape(1.dp)).clickable { setH(32 + i, ((g + 1) % 4).toFloat()) }, contentAlignment = Alignment.Center) {
+                        Text(gLbl[g], color = Color.White, fontSize = 9.sp, maxLines = 1)
+                    }
+                    Box(Modifier.fillMaxWidth().height(34.dp).background(Pal.bg).pointerInput(t.id, i) {
+                        fun upd(y: Float) { setH(48 + i, (1f - y / size.height).coerceIn(0.1f, 1f)) }
+                        detectTapGestures { upd(it.y) }
+                    }.pointerInput(t.id, i) {
+                        detectDragGestures { ch, _ -> ch.consume(); setH(48 + i, (1f - ch.position.y / size.height).coerceIn(0.1f, 1f)) }
+                    }, contentAlignment = Alignment.BottomCenter) {
+                        Box(Modifier.fillMaxWidth().fillMaxHeight(vel).background(if (!active || g == 0) Pal.dim.copy(alpha = 0.3f) else Pal.orange))
+                    }
+                    Box(Modifier.fillMaxWidth().height(15.dp).background(if (pit != 0) Pal.purple.copy(alpha = 0.55f) else Pal.panel, RoundedCornerShape(1.dp)).clickable {
+                        val idx = pVals.indexOfFirst { it >= pit }.let { if (it < 0) 3 else (it + 1) % pVals.size }
+                        setH(64 + i, pVals[idx].toFloat())
+                    }, contentAlignment = Alignment.Center) {
+                        Text(if (pit > 0) "+$pit" else "$pit", color = if (pit == 0) Pal.dim else Color.White, fontSize = 7.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
 }

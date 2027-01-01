@@ -345,8 +345,16 @@ fun UiState.sessionToJson(): String {
             o.put("wtSmp", JSONArray().apply { for (q in 0 until 4) if (t.wtSmp[q].isNotEmpty()) put(JSONObject().put("slot", q).put("src", t.wtSmp[q])) })
         }
         if (t.isInst && t.instType == 9) { val ga = JSONArray(); for (q in 0 until Gn.NG) ga.put(t.wtX[q].toDouble()); ga.put(t.wtX[Gn.SEEDID].toDouble()); o.put("genome", ga) }
-        harmony[t.id]?.let { h -> o.put("harmony", JSONObject().put("on", h.on).put("ext", h.ext).put("voicing", h.voicing).put("mode", h.mode).put("arpDir", h.arpDir).put("rate", h.rate).put("strum", h.strum.toDouble()).put("gate", h.gate.toDouble())
-            .put("vl", h.vl).put("borrow", h.borrow).put("beats", h.beats).put("prog", JSONArray().apply { h.prog.forEach { put(it) } })) }
+        if (t.isInst && t.instType == 13) { o.put("grav", JSONObject().put("preset", gravSynthPresets[t.id] ?: 0).put("anchor", gravSynthAnchors[t.id] ?: false)) }
+        harmony[t.id]?.let { h ->
+            val st = FloatArray(64); Native.harmStepGet(t.id, st)
+            o.put("harmony", JSONObject().put("on", h.on).put("ext", h.ext).put("voicing", h.voicing).put("mode", h.mode).put("arpDir", h.arpDir).put("rate", h.rate).put("strum", h.strum.toDouble()).put("gate", h.gate.toDouble())
+                .put("vl", h.vl).put("borrow", h.borrow).put("beats", h.beats).put("prog", JSONArray().apply { h.prog.forEach { put(it) } })
+                .put("stepOn", st[48] > 0.5f).put("stepLen", st[49].toInt().coerceIn(1, 16))
+                .put("stepGate", JSONArray().apply { for (q in 0 until 16) put(st[q].toInt().coerceIn(0, 3)) })
+                .put("stepVel", JSONArray().apply { for (q in 0 until 16) put(st[16 + q].toDouble()) })
+                .put("stepPitch", JSONArray().apply { for (q in 0 until 16) put(kotlin.math.round(st[32 + q]).toInt()) }))
+        }
         if (t.isInst && t.instType == 10) { val da = FloatArray(Wt.N); if (Native.instExt(t.id, da)) { val ja = JSONArray(); for (q in 0 until Ds.PADS * Ds.PN) ja.put(da[q].toDouble()); o.put("dsExt", ja) } }
         if (t.isInst && t.instType == 8) { val pa = JSONArray(); for (q in 0 until PS_N) pa.put(t.wtX[q].toDouble()); o.put("psExt", pa) }
         if (t.isInst && t.instType == 11) { val va = FloatArray(Wt.N); if (Native.instExt(t.id, va)) { val ja = JSONArray(); for (q in 0 until 96) ja.put(va[q].toDouble()); o.put("vxExt", ja) } }
@@ -357,17 +365,32 @@ fun UiState.sessionToJson(): String {
         if (t.frozen) o.put("frozen", true); if (t.frozenBy >= 0) o.put("frozenBy", t.frozenBy); if (t.frozenOf >= 0) o.put("frozenOf", t.frozenOf)
         if (c[173] != 0f) o.put("delayMs", c[173].toDouble()); if (c[174] > 0.5f || c[175] > 0.5f) o.put("sendPre", JSONArray().put(c[174] > 0.5f).put(c[175] > 0.5f))
         o.put("send", c[5].toDouble()); o.put("sendB", c[6].toDouble()); o.put("xf", c[9].toInt()); o.put("color", t.color)
+        val inSrc = c[817].toInt(); val outDst = if (c[819] > 0.5f) -2 else c[818].toInt()
+        if (inSrc != -1) o.put("inSrc", inSrc)
+        if (outDst != -1) o.put("outDst", outDst)
         if (t.macroNames.withIndex().any { (i, n) -> n != "Macro ${i + 1}" }) o.put("macroNames", JSONArray().apply { t.macroNames.forEach { put(it) } })
         if (c[808] > 0.5f) { val pk = c[811].toInt(); o.put("chains", JSONObject().put("on", true).put("sel", c[809].toDouble()).put("idx", c[810].toInt()).put("names", JSONArray().apply { t.chainNames.forEach { put(it) } }).put("list", JSONArray().apply { for (q in 0 until 4) put(JSONObject().put("fl", (pk shr (q * 3)) and 7).put("vol", c[812 + q].toDouble()).put("pan", c[816 + q].toDouble()).put("lo", c[712 + q].toInt()).put("hi", c[716 + q].toInt())) })) }
         if (t.macroSnaps.any { it != null }) o.put("macroSnaps", JSONArray().apply { t.macroSnaps.forEach { sn -> put(if (sn == null) JSONObject.NULL else JSONArray().apply { sn.forEach { v -> put(v.toDouble()) } }) } })
-        // эффекты FX1..4 (тип, bypass, параметры, расширенные параметры сайдчейна), канальная полоса, модуляторы и маршруты
+        // эффекты FX1..32 (тип, bypass, параметры, расширенные параметры сайдчейна и Studio EQ 248), канальная полоса, модуляторы и маршруты
         val fxa = JSONArray()
         for (s in 0 until 32) {
             val ty = c[fxTypeIdx(s)].toInt(); if (ty < 0) { fxa.put(JSONObject.NULL); continue }
-            fxa.put(JSONObject().put("t", ty).put("on", c[fxOnIdx(s)] > 0.5f).put("p", JSONArray().apply { for (q in 0 until 8) put(c[fxParamIdx(s, q)].toDouble()) }).put("x", JSONArray().apply { for (q in 0 until 8) put(c[fxExtIdx(s, q)].toDouble()) }).also { jo -> if (ty >= 18) { val pq = ty == PRO_EQ_TYPE; val b = FloatArray(if (pq) Pq.STATE_N else 136); Native.fxExt(t.id, s, b); if (pq) b[Pq.G_SOLO] = 0f; jo.put("xm", JSONArray().apply { for (q in 0 until (if (pq) Pq.STATE_N else 126)) put(b[q].toDouble()) }) } })
+            fxa.put(JSONObject().put("t", ty).put("on", c[fxOnIdx(s)] > 0.5f).put("p", JSONArray().apply { for (q in 0 until 8) put(c[fxParamIdx(s, q)].toDouble()) }).put("x", JSONArray().apply { for (q in 0 until 8) put(c[fxExtIdx(s, q)].toDouble()) }).also { jo ->
+                if (ty == 28) jo.put("gp", gravFxPresets[t.id.toLong() * 16L + s] ?: 0)
+                if (ty >= 18) { val pq = ty == PRO_EQ_TYPE; val lim = if (pq) maxOf(Pq.STATE_N, 248) else 136; val b = FloatArray(lim); Native.fxExt(t.id, s, b); if (pq) b[Pq.G_SOLO] = 0f; jo.put("xm", JSONArray().apply { for (q in 0 until (if (pq) lim else 126)) put(b[q].toDouble()) }) }
+            })
         }
         o.put("fx", fxa); o.put("strip", JSONArray().apply { for (q in 12..15) put(c[q].toDouble()) })
-        o.put("mods", JSONArray().apply { for (s in 0 until 4) put(JSONArray().apply { for (q in 0 until 13) put(c[80 + s * 13 + q].toDouble()) }) })
+        o.put("mods", JSONArray().apply {
+            for (s in 0 until 4) {
+                val stBuf = FloatArray(20); Native.modStepGet(t.id, s, stBuf)
+                put(JSONObject()
+                    .put("base", JSONArray().apply { for (q in 0 until 5) put(c[80 + s * 13 + q].toDouble()) })
+                    .put("steps", JSONArray().apply { for (q in 0 until 16) put(stBuf[q].toDouble()) })
+                    .put("stepCount", stBuf[16].toInt().let { if (it in 1..16) it else 16 })
+                    .put("stepSmooth", stBuf[17].toInt().coerceIn(0, 3)))
+            }
+        })
         o.put("macros", JSONArray().apply { for (m in 0 until 8) put(c[720 + m].toDouble()) })
         o.put("routes", JSONArray().apply { for (r in 0 until 24) { val rb = routeBase(r); put(JSONArray().apply { for (q in 0 until 5) put(c[rb + q].toDouble()) }) } })
         val clips = JSONArray()
@@ -416,6 +439,13 @@ fun UiState.sessionToJson(): String {
     root.put("arrLanes", al)
     val cu = JSONArray(); for (c in arr.cues) cu.put(JSONObject().put("beat", c.beat.toDouble()).put("name", c.name)); root.put("cues", cu)
     root.put("punch", JSONArray().put(if (arr.punchOn) 1 else 0).put(arr.punchIn.toDouble()).put(arr.punchOut.toDouble())).put("autoFade", arr.autoFade).put("loop", JSONArray().put(if (arr.loopOn) 1 else 0).put(arr.loopS.toDouble()).put(arr.loopE.toDouble()))
+    val tla = JSONArray()
+    for (tl in arr.takeLanes) {
+        val tlp = JSONArray()
+        for (p in tl.places) tlp.put(JSONArray().put(p.track).put(p.scene).put(p.start.toDouble()).put(p.len.toDouble()).put(p.off.toDouble()).put(if (p.fade) 1 else 0).put(if (p.muted) 1 else 0).put(p.fadeIn.toDouble()).put(p.fadeOut.toDouble()).put(p.color))
+        tla.put(JSONObject().put("track", tl.track).put("name", tl.name).put("places", tlp))
+    }
+    root.put("takeLanes", tla); root.put("takesOpen", arr.takesOpen)
     root.put("arrangement", ar); root.put("tree", treeToJson()); root.put("treeOn", tree.on); root.put("midiMap", midiMapToJson())
     return root.toString(1)
 }
@@ -435,16 +465,24 @@ private fun UiState.applyClipJson(t: TrackUi, s: Int, co: JSONObject) {
 }
 
 /** Применяет сохранённый эффект слота (тип, параметры, ext, bypass). setType = false: только параметры (повторный проход). */
-private fun UiState.applyFxJson(t: TrackUi, sl: Int, fo: JSONObject, pendingSc: MutableList<Triple<TrackUi, Int, Int>>, setType: Boolean) {
+private fun UiState.applyFxJson(t: TrackUi, sl: Int, fo: JSONObject, pendingSc: MutableList<IntArray>, setType: Boolean) {
     val ty = fo.optInt("t", 0)
     if (setType) Native.setEffect(t.id, sl, ty)
+    if (ty == 28 && fo.has("gp")) gravFxPresets[t.id.toLong() * 16L + sl] = fo.optInt("gp", 0).coerceIn(0, 49)
     val pa = fo.optJSONArray("p"); val xa = fo.optJSONArray("x")
     if (pa != null) for (q in 0 until minOf(8, pa.length())) setFx(t, sl, q, pa.optDouble(q).toFloat())
     if (xa != null) for (q in 0 until minOf(8, xa.length())) {
         val v = xa.optDouble(q).toFloat()
-        if (q == 0 && ty == 1 && v >= 1f) { if (setType) pendingSc.add(Triple(t, sl, v.toInt() - 1)) } else setFxExt(t, sl, q, v)
+        if (q == 0 && (ty == 1 || ty == 11) && v >= 1f) { if (setType) pendingSc.add(intArrayOf(t.id, sl, 0, v.toInt() - 1)) } else setFxExt(t, sl, q, v)
     }
-    fo.optJSONArray("xm")?.let { xm -> for (q in 0 until minOf(if (ty == PRO_EQ_TYPE) Pq.STATE_N else 126, xm.length())) setFxExt(t, sl, q, xm.optDouble(q).toFloat()) }
+    val lim = if (ty == PRO_EQ_TYPE) maxOf(Pq.STATE_N, 248) else 126
+    fo.optJSONArray("xm")?.let { xm ->
+        for (q in 0 until minOf(lim, xm.length())) {
+            val v = xm.optDouble(q).toFloat()
+            val isScSrc = (ty == 18 && q == 93) || (ty == PRO_EQ_TYPE && q == Pq.G_SCSRC)
+            if (isScSrc && v >= 1f) { if (setType) pendingSc.add(intArrayOf(t.id, sl, q, v.toInt() - 1)) } else setFxExt(t, sl, q, v)
+        }
+    }
     if (ty == 21) setFxExt(t, sl, 5, 0f)   // Hold Repeat никогда не восстанавливается зажатым
     bypassFx(t, sl, fo.optBoolean("on", true))
 }
@@ -455,7 +493,7 @@ fun UiState.loadSessionJson(text: String) {
     hist.clear()
     Native.c(Native.OP_STOP, 1)
     for (t in tracks.toList()) Native.c(Native.OP_TRK_DELETE, t.id)
-    tracks.clear(); harmony.clear(); arr.places.clear(); arr.lanes.clear(); arr.cues.clear(); tree.nodes.clear(); tree.on = false; selTrack = -1
+    tracks.clear(); harmony.clear(); arr.places.clear(); arr.takeLanes.clear(); arr.lanes.clear(); arr.cues.clear(); tree.nodes.clear(); tree.on = false; selTrack = -1
     scope.launch {
       try {
         delay(120)
@@ -472,7 +510,7 @@ fun UiState.loadSessionJson(text: String) {
         val list = (0 until ta.length()).map { ta.getJSONObject(it) }.sortedBy { if (it.optString("kind") == "group") 0 else 1 }
         val idMap = HashMap<Int, Int>()
         val samplerJobs = ArrayList<Triple<Int, TrackUi, IntArray>>()
-        val pendingSc = ArrayList<Triple<TrackUi, Int, Int>>()   // сайдчейн-источники: id дорожек известны только после создания всех
+        val pendingSc = ArrayList<IntArray>()   // сайдчейн-источники: id дорожек известны только после создания всех
         for (o in list) {
             val kind = o.optString("kind", "audio"); val type = when (kind) { "group" -> 2; "midi" -> 1; else -> 0 }
             val par = idMap[o.optInt("parent", -1)] ?: -1
@@ -487,8 +525,20 @@ fun UiState.loadSessionJson(text: String) {
             delay(60)
             o.optJSONArray("fx")?.let { fa -> for (sl in 0 until minOf(32, fa.length())) { val fo = fa.optJSONObject(sl) ?: continue; applyFxJson(t, sl, fo, pendingSc, true) } }
             o.optJSONArray("strip")?.let { sa -> if (sa.length() >= 4) { setTrack(t, Native.T_STRIP, sa.optDouble(0).toFloat()); setTrack(t, Native.T_CUT, sa.optDouble(1).toFloat()); setTrack(t, Native.T_RES, sa.optDouble(2).toFloat()); setTrack(t, Native.T_DRIVE, sa.optDouble(3).toFloat()) } }
-            o.optJSONArray("mods")?.let { ma -> for (sl in 0 until minOf(4, ma.length())) { val m = ma.optJSONArray(sl) ?: continue; if (m.length() < 13) continue
-                for (q in 0 until 5) setMod(t, sl, q, m.optDouble(q).toFloat()); for (q in 5 until 13) setMod(t, sl, 10 + (q - 5), m.optDouble(q).toFloat()) } }
+            o.optJSONArray("mods")?.let { ma ->
+                for (sl in 0 until minOf(4, ma.length())) {
+                    val mo = ma.optJSONObject(sl)
+                    if (mo != null) {
+                        mo.optJSONArray("base")?.let { ba -> for (q in 0 until minOf(5, ba.length())) setMod(t, sl, q, ba.optDouble(q).toFloat()) }
+                        if (mo.has("stepCount")) setMod(t, sl, 5, mo.optInt("stepCount", 16).coerceIn(1, 16).toFloat())
+                        if (mo.has("stepSmooth")) setMod(t, sl, 6, mo.optInt("stepSmooth", 0).coerceIn(0, 3).toFloat())
+                        mo.optJSONArray("steps")?.let { sa -> for (q in 0 until minOf(16, sa.length())) setMod(t, sl, 10 + q, sa.optDouble(q).toFloat()) }
+                    } else {
+                        val m = ma.optJSONArray(sl) ?: continue; if (m.length() < 13) continue
+                        for (q in 0 until 5) setMod(t, sl, q, m.optDouble(q).toFloat()); for (q in 5 until 13) setMod(t, sl, 10 + (q - 5), m.optDouble(q).toFloat())
+                    }
+                }
+            }
             o.optJSONArray("routes")?.let { ra -> for (r in 0 until minOf(24, ra.length())) { val q = ra.optJSONArray(r) ?: continue; if (q.length() >= 5 && q.optDouble(1) > 0.5) setRoute(t, r, q.optInt(0), q.optInt(1), q.optInt(2), q.optInt(3), q.optDouble(4).toFloat()) } }
             o.optJSONArray("macros")?.let { ma -> for (m in 0 until minOf(8, ma.length())) setMacro(t, m, ma.optDouble(m, 0.0).toFloat()) }
             o.optJSONArray("macroNames")?.let { na -> for (m in 0 until minOf(8, na.length())) { val nm = na.optString(m); if (nm.isNotEmpty()) t.macroNames[m] = nm } }
@@ -509,10 +559,20 @@ fun UiState.loadSessionJson(text: String) {
                 setExt(t, Wt.TAB_A, wa.optDouble(Wt.TAB_A).toFloat()); setExt(t, Wt.TAB_B, wa.optDouble(Wt.TAB_B, 1.0).toFloat())
             }
             o.optJSONArray("genome")?.takeIf { type == 1 && t.instType == 9 && it.length() > Gn.NG }?.let { ga -> delay(60); setExt(t, Gn.SEEDID, ga.optDouble(Gn.NG).toFloat()); for (q in 0 until Gn.NG) setExt(t, q, ga.optDouble(q).toFloat()); refreshExt(t) }
+            o.optJSONObject("grav")?.takeIf { type == 1 && t.instType == 13 }?.let { go ->
+                val pr = go.optInt("preset", 0).coerceIn(0, 369); val anc = go.optBoolean("anchor", pr in 270..369)
+                gravSynthPresets[t.id] = pr; gravSynthAnchors[t.id] = anc; Native.c(Native.OP_INST_SET, t.id, 16, 0, if (anc) 1f else 0f, 0f)
+            }
             o.optJSONObject("harmony")?.let { ho -> val h = hs(t); h.on = ho.optBoolean("on", false); h.ext = ho.optInt("ext", 1); h.voicing = ho.optInt("voicing", 0); h.mode = ho.optInt("mode", 0); h.arpDir = ho.optInt("arpDir", 0); h.rate = ho.optInt("rate", 1)
                 h.strum = ho.optDouble("strum", 40.0).toFloat(); h.gate = ho.optDouble("gate", 0.8).toFloat(); h.vl = ho.optBoolean("vl", true); h.borrow = ho.optBoolean("borrow", false); h.beats = ho.optInt("beats", 4)
                 ho.optJSONArray("prog")?.let { pa -> for (q in 0 until minOf(8, pa.length())) h.prog[q] = pa.optInt(q, -1) }
-                delay(60); hxPushAll(t) }
+                delay(60); hxPushAll(t)
+                if (ho.has("stepOn")) Native.c(Native.OP_HARM_SET, t.id, 16, 0, if (ho.optBoolean("stepOn", false)) 1f else 0f)
+                if (ho.has("stepLen")) Native.c(Native.OP_HARM_SET, t.id, 17, 0, ho.optInt("stepLen", 16).coerceIn(1, 16).toFloat())
+                ho.optJSONArray("stepGate")?.let { ga -> for (q in 0 until minOf(16, ga.length())) Native.c(Native.OP_HARM_SET, t.id, 32 + q, 0, ga.optInt(q, 2).coerceIn(0, 3).toFloat()) }
+                ho.optJSONArray("stepVel")?.let { va -> for (q in 0 until minOf(16, va.length())) Native.c(Native.OP_HARM_SET, t.id, 48 + q, 0, va.optDouble(q, 0.85).toFloat().coerceIn(0.05f, 1f)) }
+                ho.optJSONArray("stepPitch")?.let { pa -> for (q in 0 until minOf(16, pa.length())) Native.c(Native.OP_HARM_SET, t.id, 64 + q, 0, pa.optInt(q, 0).coerceIn(-24, 24).toFloat()) }
+            }
             o.optJSONArray("dsExt")?.takeIf { type == 1 && t.instType == 10 }?.let { da -> delay(60); for (q in 0 until minOf(Ds.PADS * Ds.PN, da.length())) setExt(t, q, da.optDouble(q).toFloat()) }
             o.optJSONArray("psExt")?.takeIf { type == 1 && t.instType == 8 }?.let { pa -> delay(60); for (q in 0 until minOf(PS_N, pa.length())) setExt(t, q, pa.optDouble(q).toFloat()) }
             o.optJSONArray("vxExt")?.takeIf { type == 1 && t.instType == 11 }?.let { va -> delay(60); for (q in 0 until minOf(96, va.length())) setExt(t, q, va.optDouble(q).toFloat()) }
@@ -561,6 +621,20 @@ fun UiState.loadSessionJson(text: String) {
         }
         val ar = root.optJSONArray("arrangement")
         if (ar != null) for (i in 0 until ar.length()) { val p = ar.getJSONArray(i); val tid = idMap[p.getInt(0)] ?: continue; arr.places.add(Place(tid, p.getInt(1), p.getDouble(2).toFloat(), p.getDouble(3).toFloat()).also { q -> q.off = p.optDouble(4, 0.0).toFloat(); q.fade = p.optInt(5, 0) != 0; q.muted = p.optInt(6, 0) != 0; q.fadeIn = p.optDouble(7, 0.0).toFloat(); q.fadeOut = p.optDouble(8, 0.0).toFloat(); q.color = p.optInt(9, -1) }) }
+        arr.takesOpen = root.optBoolean("takesOpen", true)
+        root.optJSONArray("takeLanes")?.let { tla ->
+            for (i in 0 until tla.length()) {
+                val tlo = tla.optJSONObject(i) ?: continue
+                val tid = idMap[tlo.optInt("track", -1)] ?: continue
+                val tl = TakeLane(tid, tlo.optString("name", "Take ${i + 1}"))
+                val tlp = tlo.optJSONArray("places")
+                if (tlp != null) for (j in 0 until tlp.length()) {
+                    val p = tlp.getJSONArray(j)
+                    tl.places.add(Place(tid, p.getInt(1), p.getDouble(2).toFloat(), p.getDouble(3).toFloat()).also { q -> q.off = p.optDouble(4, 0.0).toFloat(); q.fade = p.optInt(5, 0) != 0; q.muted = p.optInt(6, 0) != 0; q.fadeIn = p.optDouble(7, 0.0).toFloat(); q.fadeOut = p.optDouble(8, 0.0).toFloat(); q.color = p.optInt(9, -1) })
+                }
+                arr.takeLanes.add(tl)
+            }
+        }
         root.optJSONArray("arrLanes")?.let { al ->
             for (i in 0 until al.length()) { val o = al.optJSONObject(i) ?: continue; val tr0 = o.optInt("track", 0); val tid = if (tr0 < 0) -1 else (idMap[tr0] ?: continue)
                 val ln = arr.lane(tid, o.optInt("param", 0)); val pa = o.optJSONArray("pts") ?: continue
@@ -586,8 +660,10 @@ fun UiState.loadSessionJson(text: String) {
             if (o.optBoolean("frozen", false)) setTrack(me, Native.T_FROZEN, 1f)
             if (o.has("delayMs")) setTrack(me, Native.T_DELAY, o.optDouble("delayMs", 0.0).toFloat())
             o.optJSONArray("sendPre")?.let { sp -> for (q in 0 until 2) if (sp.optBoolean(q, false)) setTrack(me, Native.T_PREA + q, 1f) }
+            if (o.has("inSrc")) { val raw = o.optInt("inSrc", -1); val mapped = if (raw >= 0) (idMap[raw] ?: -1) else raw; setTrack(me, Native.T_IN_SRC, mapped.toFloat()) }
+            if (o.has("outDst")) { val raw = o.optInt("outDst", -1); val mapped = if (raw >= 0) (idMap[raw] ?: -1) else raw; setTrack(me, Native.T_OUT_DST, mapped.toFloat()) }
         }
-        for ((t, sl, oldId) in pendingSc) { val nid = idMap[oldId]; setFxExt(t, sl, 0, if (nid != null) (nid + 1).toFloat() else 0f) }
+        for (sc in pendingSc) { val t = tracks.firstOrNull { it.id == sc[0] } ?: continue; val nid = idMap[sc[3]]; setFxExt(t, sc[1], sc[2], if (nid != null) (nid + 1).toFloat() else 0f) }
         treeFromJson(root.optJSONArray("tree"), idMap)
         midiMapFromJson(root.optJSONArray("midiMap"), idMap)
         delay(200); syncAll(false)
@@ -603,9 +679,9 @@ fun UiState.loadSessionJson(text: String) {
             val t = tracks.firstOrNull { it.id == idMap[o.optInt("id", -1)] } ?: continue
             val fa = o.optJSONArray("fx") ?: continue
             refreshTrack(t)
-            for (sl in 0 until minOf(4, fa.length())) {
+            for (sl in 0 until minOf(32, fa.length())) {
                 val fo = fa.optJSONObject(sl) ?: continue
-                val want = fo.optInt("t", 0); var redo = t.cfg[17 + sl].toInt() != want
+                val want = fo.optInt("t", 0); var redo = t.cfg[fxTypeIdx(sl)].toInt() != want
                 if (redo) { Native.setEffect(t.id, sl, want); delay(60) }
                 refreshTrack(t)
                 var diff = redo; val pa = fo.optJSONArray("p")
@@ -614,7 +690,7 @@ fun UiState.loadSessionJson(text: String) {
                 if (diff) { applyFxJson(t, sl, fo, pendingSc, false); delay(30) }
             }
         }
-        for ((t, sl, oldId) in pendingSc) { val nid = idMap[oldId]; setFxExt(t, sl, 0, if (nid != null) (nid + 1).toFloat() else 0f) }
+        for (sc in pendingSc) { val t = tracks.firstOrNull { it.id == sc[0] } ?: continue; val nid = idMap[sc[3]]; setFxExt(t, sc[1], sc[2], if (nid != null) (nid + 1).toFloat() else 0f) }
         arrPush()
       } finally { sessionLoading = false }
     }
@@ -963,6 +1039,67 @@ fun loadSlicerPreset(ui: UiState, t: TrackUi, name: String) {
         jo.optJSONArray("ext")?.let { ea -> for (q in 0 until minOf(200, ea.length())) ui.setExt(t, q, ea.optDouble(q).toFloat()); ui.refreshExt(t) }
         ui.message = L("Пресет Slicer загружен: $name", "Slicer preset loaded: $name")
     }
+}
+
+fun gravSynthPresetDir(ui: UiState) = java.io.File(ui.ctx.filesDir, "presets/grav_synth").apply { mkdirs() }
+fun listGravSynthPresets(ui: UiState): List<String> = gravSynthPresetDir(ui).listFiles()?.filter { it.extension == "json" }?.map { it.nameWithoutExtension }?.sorted() ?: emptyList()
+
+fun saveGravSynthPreset(ui: UiState, t: TrackUi, name: String) {
+    val clean = name.trim().replace(Regex("[^a-zA-Z0-9а-яА-Я _-]"), "").ifEmpty { "GravSynth Preset" }
+    val jo = JSONObject().put("name", clean).put("anchor", gravSynthAnchors[t.id] ?: false)
+    jo.put("p", JSONArray().apply { for (q in 0 until 16) put(t.cfg[25 + q].toDouble()) })
+    java.io.File(gravSynthPresetDir(ui), "$clean.json").writeText(jo.toString())
+    ui.message = L("Пресет GravSynth сохранён: $clean", "GravSynth preset saved: $clean")
+}
+
+fun loadGravSynthPreset(ui: UiState, t: TrackUi, name: String) {
+    val f = java.io.File(gravSynthPresetDir(ui), "$name.json"); if (!f.exists()) return
+    val jo = JSONObject(f.readText())
+    val anc = jo.optBoolean("anchor", false)
+    gravSynthAnchors[t.id] = anc
+    Native.c(Native.OP_INST_SET, t.id, 16, 0, if (anc) 1f else 0f, 0f)
+    jo.optJSONArray("p")?.let { pa -> for (q in 0 until minOf(16, pa.length())) ui.setInst(t, q, pa.optDouble(q).toFloat()) }
+    ui.message = L("Пресет GravSynth загружен: $name", "GravSynth preset loaded: $name")
+}
+
+fun gravFxPresetDir(ui: UiState) = java.io.File(ui.ctx.filesDir, "presets/grav_fx").apply { mkdirs() }
+fun listGravFxPresets(ui: UiState): List<String> = gravFxPresetDir(ui).listFiles()?.filter { it.extension == "json" }?.map { it.nameWithoutExtension }?.sorted() ?: emptyList()
+
+fun saveGravFxPreset(ui: UiState, t: TrackUi, slot: Int, name: String) {
+    val clean = name.trim().replace(Regex("[^a-zA-Z0-9а-яА-Я _-]"), "").ifEmpty { "GravFX Preset" }
+    val jo = JSONObject().put("name", clean)
+    jo.put("p", JSONArray().apply { for (q in 0 until 8) put(t.cfg[fxParamIdx(slot, q)].toDouble()) })
+    java.io.File(gravFxPresetDir(ui), "$clean.json").writeText(jo.toString())
+    ui.message = L("Пресет GravFX сохранён: $clean", "GravFX preset saved: $clean")
+}
+
+fun loadGravFxPreset(ui: UiState, t: TrackUi, slot: Int, name: String) {
+    val f = java.io.File(gravFxPresetDir(ui), "$name.json"); if (!f.exists()) return
+    val jo = JSONObject(f.readText())
+    jo.optJSONArray("p")?.let { pa -> for (q in 0 until minOf(8, pa.length())) ui.setFx(t, slot, q, pa.optDouble(q).toFloat()) }
+    ui.message = L("Пресет GravFX загружен: $name", "GravFX preset loaded: $name")
+}
+
+fun genomePresetDir(ui: UiState) = java.io.File(ui.ctx.filesDir, "presets/genome").apply { mkdirs() }
+fun listGenomePresets(ui: UiState): List<String> = genomePresetDir(ui).listFiles()?.filter { it.extension == "json" }?.map { it.nameWithoutExtension }?.sorted() ?: emptyList()
+
+fun saveGenomePreset(ui: UiState, t: TrackUi, name: String) {
+    val clean = name.trim().replace(Regex("[^a-zA-Z0-9а-яА-Я _-]"), "").ifEmpty { "Genome Preset" }
+    val jo = JSONObject().put("name", clean).put("seed", t.wtX[Gn.SEEDID].toDouble())
+    jo.put("genes", JSONArray().apply { for (q in 0 until Gn.NG) put(t.wtX[q].toDouble()) })
+    jo.put("p", JSONArray().apply { for (q in 0 until 8) put(t.cfg[25 + q].toDouble()) })
+    java.io.File(genomePresetDir(ui), "$clean.json").writeText(jo.toString())
+    ui.message = L("Пресет Genome сохранён: $clean", "Genome preset saved: $clean")
+}
+
+fun loadGenomePreset(ui: UiState, t: TrackUi, name: String) {
+    val f = java.io.File(genomePresetDir(ui), "$name.json"); if (!f.exists()) return
+    val jo = JSONObject(f.readText())
+    if (jo.has("seed")) ui.setExt(t, Gn.SEEDID, jo.optDouble("seed", 1.0).toFloat())
+    jo.optJSONArray("genes")?.let { ga -> for (q in 0 until minOf(Gn.NG, ga.length())) ui.setExt(t, q, ga.optDouble(q).toFloat()) }
+    jo.optJSONArray("p")?.let { pa -> for (q in 0 until minOf(8, pa.length())) ui.setInst(t, q, pa.optDouble(q).toFloat()) }
+    ui.refreshExt(t)
+    ui.message = L("Пресет Genome загружен: $name", "Genome preset loaded: $name")
 }
 
 object BrowserDrag {

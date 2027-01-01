@@ -98,28 +98,35 @@ private fun ExportDialog(ui: UiState, arrangement: Boolean) {
     val sceneBeats = if (arrangement || ui.selScene < 0) 0f else ui.tracks.maxOfOrNull { tr -> tr.clips.getOrNull(ui.selScene)?.takeIf { !it.empty }?.lenBeats ?: 0f } ?: 0f
     var beatsTxt by remember { mutableStateOf(if (arrangement) String.format(java.util.Locale.US, "%.1f", (ui.arr.selEnd - ui.arr.selStart).coerceAtLeast(4f)) else if (sceneBeats > 0f) fmtBeats(sceneBeats) else "16") }
     var tail by remember { mutableStateOf("2") }
-    var dither by remember { mutableStateOf(true) }; var norm by remember { mutableStateOf(false) }; var pre by remember { mutableStateOf(false) }
-    var incRetMaster by remember { mutableStateOf(false) }; var incMasterStem by remember { mutableStateOf(true) }
+    var dither by remember { mutableStateOf(true) }; var normIdx by remember { mutableIntStateOf(0) }; var pre by remember { mutableStateOf(false) }
+    var incMasterFx by remember { mutableStateOf(false) }; var incMasterStem by remember { mutableStateOf(true) }
+    var incTracks by remember { mutableStateOf(true) }; var incGroups by remember { mutableStateOf(true) }; var incReturns by remember { mutableStateOf(true) }
+    val normLabels = listOf("Norm: Off", "Peak -0.3", "-14 LUFS", "-16 LUFS", "-23 LUFS")
+    val normModes = intArrayOf(0, 1, 2, 2, 2); val normLufs = floatArrayOf(-14f, -14f, -14f, -16f, -23f)
     val sel = ui.selectedTrack
-    LiveDialog(if (arrangement) "Export Arrangement → WAV" else "Export Session → WAV (${if (rate == 44100) "44.1" else "48"} kHz)", { ui.dialog = null }, width = 390.dp, actions = {
+    LiveDialog(if (arrangement) "Export Arrangement → WAV" else "Export Session → WAV (${if (rate == 44100) "44.1" else "48"} kHz)", { ui.dialog = null }, width = 410.dp, actions = {
         Btn("Cancel", false, Modifier.width(68.dp).height(26.dp)) { ui.dialog = null }
         Btn("Export", true, Modifier.width(74.dp).height(26.dp), Pal.orange) {
             val beats = beatsTxt.replace(',', '.').toDoubleOrNull() ?: 16.0; val tl = tail.replace(',', '.').toDoubleOrNull() ?: 0.0
-            ui.dialog = null; ui.busy = true
+            val nm = normModes[normIdx]; val lufs = normLufs[normIdx]; ui.dialog = null; ui.busy = true
             ui.scope.launch {
                 val stScene = if (arrangement) -2 else ui.selScene.coerceAtLeast(-1)
+                fun prepArr() { if (arrangement) { ui.arrPush(); Native.setArrExportStart(ui.arr.selStart.toDouble()) } }
                 if (source == 2) {
                     val folder = "${name}_Stems"; var ok = 0
-                    val trks = ui.tracks.filter { !it.isGroup && (if (arrangement) ui.arr.places.any { p -> p.track == it.id } else it.clips.getOrNull(ui.selScene)?.empty == false) }
-                    if (incMasterStem) { if (arrangement) { ui.arrPush(); Native.setArrExportStart(ui.arr.selStart.toDouble()) }; if (ui.exportFile("00_${name}_Master", bits, 0, 0, stScene, beats, tl, false, false, dither, norm, folder, rate) >= 0) ok++ }
-                    for (tr in trks) {
-                        if (arrangement) { ui.arrPush(); Native.setArrExportStart(ui.arr.selStart.toDouble()) }
-                        if (ui.exportFile("${String.format("%02d", tr.id + 1)}_${tr.name}", bits, 1, tr.id, stScene, beats, tl, pre, !incRetMaster, dither, norm, folder, rate) >= 0) ok++
+                    val trks = if (incTracks) ui.tracks.filter { !it.isGroup && (if (arrangement) ui.arr.places.any { p -> p.track == it.id } else it.clips.getOrNull(ui.selScene)?.empty == false) } else emptyList()
+                    val grps = if (incGroups) ui.tracks.filter { it.isGroup && ui.tracks.any { ch -> ch.parent == it.id } } else emptyList()
+                    if (incMasterStem) { prepArr(); if (ui.exportFile("00_${name}_Master", bits, 0, 0, stScene, beats, tl, false, false, dither, nm > 0, folder, rate, nm, lufs, false) >= 0) ok++ }
+                    for (tr in trks) { prepArr(); if (ui.exportFile("${String.format("%02d", tr.id + 1)}_${tr.name}", bits, 1, tr.id, stScene, beats, tl, pre, !incMasterFx, dither, nm > 0, folder, rate, nm, lufs, incMasterFx) >= 0) ok++ }
+                    for (gr in grps) { prepArr(); if (ui.exportFile("GRP_${String.format("%02d", gr.id + 1)}_${gr.name}", bits, 1, gr.id, stScene, beats, tl, pre, !incMasterFx, dither, nm > 0, folder, rate, nm, lufs, incMasterFx) >= 0) ok++ }
+                    if (incReturns) {
+                        prepArr(); if (ui.exportFile("RET_A_Reverb", bits, 3, 0, stScene, beats, tl, false, false, dither, nm > 0, folder, rate, nm, lufs, incMasterFx) >= 0) ok++
+                        prepArr(); if (ui.exportFile("RET_B_Delay", bits, 4, 0, stScene, beats, tl, false, false, dither, nm > 0, folder, rate, nm, lufs, incMasterFx) >= 0) ok++
                     }
                     ui.busy = false; ui.message = "$ok stem(s) saved to Music/MiniDAW/$folder"
                 } else {
-                    if (arrangement) { ui.arrPush(); Native.setArrExportStart(ui.arr.selStart.toDouble()) }
-                    val r = ui.exportFile(name, bits, source, sel?.id ?: 0, stScene, beats, tl, pre, source == 1 && !incRetMaster, dither, norm, sampleRate = rate)
+                    prepArr()
+                    val r = ui.exportFile(name, bits, source, sel?.id ?: 0, stScene, beats, tl, pre, source == 1 && !incMasterFx, dither, nm > 0, sampleRate = rate, normMode = nm, targetLufs = lufs, incMasterFx = source == 1 && incMasterFx)
                     val mp4Out = if (r >= 0 && arrangement && exportVideo) exportArrangementVideoMp4(ui, name, ui.arr.selStart, beats, tl) else null
                     ui.busy = false; ui.message = when { r < 0 -> "Export failed or cancelled"; mp4Out != null -> "Saved WAV + Video: $mp4Out"; arrangement && exportVideo -> "Saved WAV (video needs ffmpeg + active clip)"; else -> "Saved to Music/MiniDAW/${name}.wav" }
                 }
@@ -134,13 +141,18 @@ private fun ExportDialog(ui: UiState, arrangement: Boolean) {
         }
         Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
             LiveChip("Master", source == 0, Modifier.weight(0.9f)) { source = 0 }
-            LiveChip("All Tracks (Stems)", source == 2, Modifier.weight(1.4f)) { source = 2 }
+            LiveChip("All Stems", source == 2, Modifier.weight(1.3f)) { source = 2 }
             LiveChip(if (sel != null) sel.name else "Track", source == 1, Modifier.weight(1f), enabled = sel != null) { source = 1 }
+        }
+        if (source == 2) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            LiveChip("Tracks", incTracks, Modifier.weight(1f), accent = Pal.blue) { incTracks = !incTracks }
+            LiveChip("Groups", incGroups, Modifier.weight(1f), accent = Pal.purple) { incGroups = !incGroups }
+            LiveChip("Returns", incReturns, Modifier.weight(1f), accent = Pal.cyan) { incReturns = !incReturns }
+            LiveChip("+ Master", incMasterStem, Modifier.weight(1f), accent = Pal.green) { incMasterStem = !incMasterStem }
         }
         if (source > 0) Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             LiveChip("Pre-fader", pre, Modifier.weight(1f), accent = Pal.yellow) { pre = !pre }
-            LiveChip("Inc. Return/Master FX", incRetMaster, Modifier.weight(1.5f), accent = Pal.orange) { incRetMaster = !incRetMaster }
-            if (source == 2) LiveChip("+ Master", incMasterStem, Modifier.weight(0.9f), accent = Pal.green) { incMasterStem = !incMasterStem }
+            LiveChip("Preserve Master FX", incMasterFx, Modifier.weight(1.5f), accent = Pal.orange) { incMasterFx = !incMasterFx }
         }
         Text(if (arrangement) "From beat ${"%.1f".format(ui.arr.selStart)}" else "Starts from scene ${ui.selScene + 1}", fontSize = 10.sp, color = Pal.dim)
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) { LiveField("Length (beats)", beatsTxt, { beatsTxt = it }, Modifier.weight(1f)); LiveField("Tail (s)", tail, { tail = it }, Modifier.weight(1f)) }
@@ -151,8 +163,8 @@ private fun ExportDialog(ui: UiState, arrangement: Boolean) {
             for (bars in intArrayOf(4, 8, 16)) LiveChip("$bars bars", false, Modifier.weight(1f)) { beatsTxt = (bars * 4).toString() }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            LiveChip("Dither (16-bit)", dither && bits == 16, Modifier.weight(1f), enabled = bits == 16) { dither = !dither }
-            LiveChip("Normalize", norm, Modifier.weight(1f)) { norm = !norm }
+            LiveChip("Dither (16b)", dither && bits == 16, Modifier.weight(1f), enabled = bits == 16) { dither = !dither }
+            LiveChip(normLabels[normIdx], normIdx > 0, Modifier.weight(1.3f), accent = Pal.green) { normIdx = (normIdx + 1) % normLabels.size }
         }
         if (arrangement) LiveChip("Export Video (.mp4)", exportVideo, Modifier.fillMaxWidth()) { exportVideo = !exportVideo }
     }
@@ -161,24 +173,37 @@ private fun ExportDialog(ui: UiState, arrangement: Boolean) {
 @Composable
 private fun StemsDialog(ui: UiState) {
     var bits by remember { mutableIntStateOf(24) }
+    var incGroups by remember { mutableStateOf(true) }; var incReturns by remember { mutableStateOf(true) }
+    var incMasterFx by remember { mutableStateOf(false) }; var normIdx by remember { mutableIntStateOf(0) }
+    val normLabels = listOf("Norm: Off", "Peak -0.3", "-14 LUFS", "-23 LUFS")
+    val normModes = intArrayOf(0, 1, 2, 2); val normLufs = floatArrayOf(-14f, -14f, -14f, -23f)
     val tracks = ui.tracks.filter { !it.isGroup && ui.arr.places.any { p -> p.track == it.id } }
-    LiveDialog("Export stems (${"%.1f".format(ui.arr.selStart)}–${"%.1f".format(ui.arr.selEnd)})", { ui.dialog = null }, width = 340.dp, actions = {
+    val groups = if (incGroups) ui.tracks.filter { it.isGroup && ui.tracks.any { ch -> ch.parent == it.id } } else emptyList()
+    LiveDialog("Export stems (${"%.1f".format(ui.arr.selStart)}–${"%.1f".format(ui.arr.selEnd)})", { ui.dialog = null }, width = 370.dp, actions = {
         Btn("Cancel", false, Modifier.width(68.dp).height(26.dp)) { ui.dialog = null }
-        Btn("Export", tracks.isNotEmpty(), Modifier.width(74.dp).height(26.dp), Pal.orange) {
-            if (tracks.isEmpty()) return@Btn
+        Btn("Export", tracks.isNotEmpty() || groups.isNotEmpty() || incReturns, Modifier.width(74.dp).height(26.dp), Pal.orange) {
             ui.dialog = null; ui.busy = true
             ui.scope.launch {
                 ui.arrPush(); val beats = (ui.arr.selEnd - ui.arr.selStart).toDouble().coerceAtLeast(1.0); var ok = 0
-                for (t in tracks) {
-                    Native.setArrExportStart(ui.arr.selStart.toDouble())
-                    if (ui.exportFile("stem_${t.id + 1}_${t.name}", bits, 1, t.id, -2, beats, 2.0, false, true, true, false) >= 0) ok++
+                val nm = normModes[normIdx]; val lufs = normLufs[normIdx]
+                for (t in tracks) { Native.setArrExportStart(ui.arr.selStart.toDouble()); if (ui.exportFile("stem_${t.id + 1}_${t.name}", bits, 1, t.id, -2, beats, 2.0, false, !incMasterFx, true, nm > 0, normMode = nm, targetLufs = lufs, incMasterFx = incMasterFx) >= 0) ok++ }
+                for (g in groups) { Native.setArrExportStart(ui.arr.selStart.toDouble()); if (ui.exportFile("grp_${g.id + 1}_${g.name}", bits, 1, g.id, -2, beats, 2.0, false, !incMasterFx, true, nm > 0, normMode = nm, targetLufs = lufs, incMasterFx = incMasterFx) >= 0) ok++ }
+                if (incReturns) {
+                    Native.setArrExportStart(ui.arr.selStart.toDouble()); if (ui.exportFile("ret_A_Reverb", bits, 3, 0, -2, beats, 2.0, false, false, true, nm > 0, normMode = nm, targetLufs = lufs, incMasterFx = incMasterFx) >= 0) ok++
+                    Native.setArrExportStart(ui.arr.selStart.toDouble()); if (ui.exportFile("ret_B_Delay", bits, 4, 0, -2, beats, 2.0, false, false, true, nm > 0, normMode = nm, targetLufs = lufs, incMasterFx = incMasterFx) >= 0) ok++
                 }
                 ui.busy = false; ui.message = "$ok stem(s) saved to Music/MiniDAW"
             }
         }
     }) {
-        Text("${tracks.size} track(s) with clips on the timeline", fontSize = 11.sp, color = Pal.text)
+        Text("${tracks.size} track(s), ${groups.size} group(s)" + if (incReturns) ", 2 return bus(es)" else "", fontSize = 11.sp, color = Pal.text)
         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) { for (b in intArrayOf(16, 24, 32)) LiveChip(if (b == 32) "32f" else "$b-bit", bits == b, Modifier.weight(1f)) { bits = b } }
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            LiveChip("Groups", incGroups, Modifier.weight(1f), accent = Pal.purple) { incGroups = !incGroups }
+            LiveChip("Returns", incReturns, Modifier.weight(1f), accent = Pal.cyan) { incReturns = !incReturns }
+            LiveChip("Master FX", incMasterFx, Modifier.weight(1.2f), accent = Pal.orange) { incMasterFx = !incMasterFx }
+            LiveChip(normLabels[normIdx], normIdx > 0, Modifier.weight(1.2f), accent = Pal.green) { normIdx = (normIdx + 1) % normLabels.size }
+        }
     }
 }
 

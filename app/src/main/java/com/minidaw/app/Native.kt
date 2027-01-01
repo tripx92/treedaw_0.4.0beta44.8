@@ -103,6 +103,7 @@ object Native {
     external fun buildDemo()
     external fun cancelRender()
     external fun openFd(path: String): Int   // Desktop: дескриптор для exportToFd (Android берёт fd у MediaStore)
+    external fun exportToFd3(fd: Int, source: Int, srcTrack: Int, startScene: Int, beats: Double, tail: Double, pre: Boolean, ign: Boolean, bits: Int, dither: Boolean, normMode: Int, targetLufs: Float, incMasterFx: Boolean, sampleRate: Int): Int
     external fun exportToFd2(fd: Int, source: Int, srcTrack: Int, startScene: Int, beats: Double, tail: Double, pre: Boolean, ign: Boolean, bits: Int, dither: Boolean, norm: Boolean, sampleRate: Int): Int   // sampleRate: 48000 или 44100
     external fun exportToFd(fd: Int, source: Int, srcTrack: Int, startScene: Int, beats: Double, tail: Double, pre: Boolean, ign: Boolean, bits: Int, dither: Boolean, norm: Boolean): Int
     external fun bounce(source: Int, srcTrack: Int, startScene: Int, beats: Double, tail: Double, pre: Boolean, dstTrack: Int, dstSlot: Int): Int
@@ -173,6 +174,8 @@ object Native {
     external fun harmPad(root: Int, scale: Int, ext: Int, borrow: Boolean, pad: Int, voicing: Int, out: IntArray): Int
     external fun harmExport(spec: FloatArray, pads: IntArray, out: FloatArray): Int
     external fun harmLast(trk: Int, out: IntArray): Int
+    external fun harmStepGet(trk: Int, out64: FloatArray): Int
+    external fun modStepGet(trk: Int, slot: Int, out20: FloatArray): Int
     external fun captureGet(trk: Int, out: FloatArray, lenOut: FloatArray): Int
     const val OP_HARM_SET = 132; const val OP_HARM_PAD = 133
     external fun midiTool(op: Int, data: FloatArray, n: Int, prm: FloatArray, mask: Int, clipLen: Float, out: FloatArray): Int
