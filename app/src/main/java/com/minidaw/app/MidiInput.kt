@@ -19,34 +19,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.json.JSONArray
 
-/** Глобальное состояние интерактивного режима MIDI Learn (Ctrl+M / кнопка MIDI, как в Ableton Live). */
-object MidiLearnMode {
-    var active by mutableStateOf(false)
-    var learnId by mutableIntStateOf(0)
-    var bindings by mutableStateOf(IntArray(0))
-    fun toggle(ui: UiState) {
-        active = !active
-        if (!active) { Native.midiLearn(0); learnId = 0 }
-        else { ui.midi.refresh(); ui.message = L("MIDI Learn (Ctrl+M): нажмите на любую ручку и покрутите регулятор", "MIDI Learn (Ctrl+M): click any knob and move a controller") }
-    }
-    fun bindingFor(id: Int): Pair<Int, Int>? {
-        if (id == 0) return null
-        val b = bindings; var i = 0
-        while (i + 2 < b.size) { if (b[i + 2] == id) return b[i] to b[i + 1]; i += 3 }
-        return null
-    }
-    fun tap(id: Int) {
-        if (id == 0) return
-        val next = if (learnId == id) 0 else id
-        Native.midiLearn(next); learnId = Native.midiLearning()
-    }
-    fun unbind(id: Int) {
-        if (id == 0) return
-        Native.midiUnbindId(id)
-        val a = IntArray(17 * 128 * 3); val n = Native.midiMapList(a); bindings = a.copyOf(n * 3)
-    }
-}
-
 /** Приём MIDI с USB / Bluetooth клавиатур и контроллеров через android.media.midi. Ноты идут на выбранную MIDI-дорожку, CC - по таблице MIDI Learn (C++ MidiMap.h). */
 class MidiInput(private val ui: UiState) {
     val devices = mutableStateListOf<String>()
